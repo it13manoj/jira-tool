@@ -67,15 +67,35 @@ jobs:
           key: ${{ secrets.SERVER_SSH_KEY }}
           port: ${{ secrets.SERVER_PORT }}
           script: |
+            set -e
             # Set repository image name in lowercase
             IMAGE_URL="ghcr.io/it13manoj/jira-tool:latest"
+            ENV_FILE="/var/apps/java-app/jira-tool/.env"
+
+            if [ ! -f "$ENV_FILE" ]; then
+              echo "ERROR: Env file not found at $ENV_FILE"
+              exit 1
+            fi
 
             # Pull latest public image
             docker pull $IMAGE_URL
 
-            # Stop and remove existing container if running
+            # Stop and remove existing container (by name or any container using port 9091)
             docker stop java-app || true
             docker rm java-app || true
+            PORT_CONTAINERS=$(docker ps -aq --filter "publish=9091" || true)
+            if [ -n "$PORT_CONTAINERS" ]; then
+              docker stop $PORT_CONTAINERS || true
+              docker rm $PORT_CONTAINERS || true
+            fi
+
+            # Check if a non-Docker host process is still holding port 9091
+            if ss -tln 2>/dev/null | grep -q ':9091 '; then
+              echo "ERROR: Port 9091 is still in use by a host process (not Docker):"
+              ss -tulpn 2>/dev/null | grep ':9091 ' || true
+              echo "Stop that service/process on the server (e.g. systemctl stop ... or kill <PID>) and re-run."
+              exit 1
+            fi
 
             # Run updated container
             docker run -d \
@@ -83,7 +103,26 @@ jobs:
               --restart always \
               --add-host=host.docker.internal:host-gateway \
               -p 9091:9091 \
+              --env-file "$ENV_FILE" \
+              -e SPRING_DATASOURCE_URL="jdbc:mysql://host.docker.internal:3306/prakalpa" \
               $IMAGE_URL
+
+            # Verify container started and OAuth authorize endpoint responds (302)
+            STATUS=""
+            for i in $(seq 1 15); do
+              STATUS=$(curl -s -o /dev/null -w "%{http_code}" "http://localhost:9091/api/v1/auth/oauth/authorize?provider=google" || true)
+              if [ "$STATUS" = "302" ]; then
+                echo "App is healthy (OAuth authorize returned 302)"
+                break
+              fi
+              sleep 2
+            done
+
+            if [ "$STATUS" != "302" ]; then
+              echo "Deployment check failed (HTTP $STATUS). Container logs:"
+              docker logs --tail 100 java-app || true
+              exit 1
+            fi
 
             # Clean up old unused images
             docker image prune -f
