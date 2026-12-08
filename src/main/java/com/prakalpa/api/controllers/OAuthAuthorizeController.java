@@ -1,8 +1,9 @@
 package com.prakalpa.api.controllers;
 
+import com.prakalpa.api.config.CustomUserDetails;
 import com.prakalpa.api.config.JwtTokenProvider;
-import com.prakalpa.api.dto.AuthResponse;
 import com.prakalpa.api.dto.OAuthLoginRequest;
+import com.prakalpa.api.models.Users;
 import com.prakalpa.api.services.OAuthTokenVerificationService;
 import com.prakalpa.api.services.UserServices;
 import jakarta.servlet.http.HttpServletResponse;
@@ -22,7 +23,9 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.util.UriComponentsBuilder;
 
 import java.io.IOException;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -81,11 +84,22 @@ public class OAuthAuthorizeController {
                     .map(GrantedAuthority::getAuthority)
                     .collect(Collectors.toList());
             String jwt = tokenProvider.generateToken(authentication, roles);
-            return ResponseEntity.ok(new AuthResponse(jwt));
+
+            Map<String, Object> responseBody = new HashMap<>();
+            responseBody.put("token", jwt);
+            responseBody.put("tokenType", "Bearer");
+            if (user instanceof CustomUserDetails customUserDetails) {
+                Users entity = customUserDetails.getUserDetails();
+                responseBody.put("userId", entity.getId());
+                responseBody.put("role", entity.getRoles() != null ? entity.getRoles().getRoleName() : null);
+            } else if (!roles.isEmpty()) {
+                responseBody.put("role", roles.get(0));
+            }
+            return ResponseEntity.ok(responseBody);
         } catch (IllegalArgumentException ex) {
-            return ResponseEntity.badRequest().body(ex.getMessage());
+            return ResponseEntity.badRequest().body(Map.of("message", ex.getMessage()));
         } catch (BadCredentialsException ex) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(ex.getMessage());
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("message", ex.getMessage()));
         }
     }
 }

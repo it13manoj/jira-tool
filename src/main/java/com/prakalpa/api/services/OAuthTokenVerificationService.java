@@ -24,11 +24,17 @@ public class OAuthTokenVerificationService {
 
     private final RestClient restClient;
     private final String googleClientId;
+    private final String githubClientId;
+    private final String githubClientSecret;
 
     public OAuthTokenVerificationService(
-            @Value("${spring.security.oauth2.client.registration.google.client-id:}") String googleClientId) {
+            @Value("${spring.security.oauth2.client.registration.google.client-id:}") String googleClientId,
+            @Value("${spring.security.oauth2.client.registration.github.client-id:}") String githubClientId,
+            @Value("${spring.security.oauth2.client.registration.github.client-secret:}") String githubClientSecret) {
         this.restClient = RestClient.create();
         this.googleClientId = googleClientId;
+        this.githubClientId = githubClientId;
+        this.githubClientSecret = githubClientSecret;
     }
 
     public VerifiedOAuthUser verify(OAuthLoginRequest request) {
@@ -95,11 +101,13 @@ public class OAuthTokenVerificationService {
     }
 
     private VerifiedOAuthUser verifyGitHub(OAuthLoginRequest request) {
-        if (isBlank(request.getAccessToken())) {
-            throw new IllegalArgumentException("GitHub accessToken is required");
+        String token = isBlank(request.getAccessToken()) ? null : request.getAccessToken().trim();
+        if (token == null && !isBlank(request.getCode())) {
+            token = exchangeGitHubCode(request.getCode().trim(), request.getRedirectUri());
         }
-
-        String token = request.getAccessToken().trim();
+        if (isBlank(token)) {
+            throw new IllegalArgumentException("GitHub accessToken or code is required");
+        }
         Map<String, Object> userInfo = fetchMap("https://api.github.com/user", token);
         String login = stringValue(userInfo.get("login"));
         String name = stringValue(userInfo.get("name"));
@@ -121,6 +129,37 @@ public class OAuthTokenVerificationService {
             name = email;
         }
         return new VerifiedOAuthUser(email, name);
+    }
+
+    private String exchangeGitHubCode(String code, String redirectUri) {
+        if (isBlank(githubClientId) || isBlank(githubClientSecret)) {
+            throw new IllegalStateException("GitHub OAuth client credentials are not configured");
+        }
+
+        try {
+            Map<String, String> payload = new java.util.HashMap<>();
+            payload.put("client_id", githubClientId);
+            payload.put("client_secret", githubClientSecret);
+            payload.put("code", code);
+            if (!isBlank(redirectUri)) {
+                payload.put("redirect_uri", redirectUri.trim());
+            }
+
+            Map<String, Object> tokenResponse = restClient.post()
+                    .uri("https://github.com/login/oauth/access_token")
+                    .header(HttpHeaders.ACCEPT, "application/json")
+                    .body(payload)
+                    .retrieve()
+                    .body(MAP_TYPE);
+
+            String accessToken = tokenResponse == null ? null : stringValue(tokenResponse.get("access_token"));
+            if (isBlank(accessToken)) {
+                throw new BadCredentialsException("GitHub code exchange did not return an access token");
+            }
+            return accessToken;
+        } catch (RestClientException ex) {
+            throw new BadCredentialsException("Failed to exchange GitHub OAuth code", ex);
+        }
     }
 
     private String fetchGitHubPrimaryEmail(String accessToken) {
