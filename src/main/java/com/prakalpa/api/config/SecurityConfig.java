@@ -1,8 +1,8 @@
 package com.prakalpa.api.config;
 
-import com.prakalpa.api.security.oauth2.HttpCookieOAuth2AuthorizationRequestRepository;
-import com.prakalpa.api.security.oauth2.OAuth2AuthenticationFailureHandler;
-import com.prakalpa.api.security.oauth2.OAuth2AuthenticationSuccessHandler;
+import com.prakalpa.api.config.oauth2.HttpCookieOAuth2AuthorizationRequestRepository;
+import com.prakalpa.api.config.oauth2.OAuth2AuthenticationFailureHandler;
+import com.prakalpa.api.config.oauth2.OAuth2AuthenticationSuccessHandler;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;

@@ -10,5 +10,7 @@ public interface RoleRepository extends JpaRepository<Roles, Long> {
     @Override
     Optional<Roles> findById(Long id);
 
+    Optional<Roles> findByRoleName(String roleName);
+
 
 }

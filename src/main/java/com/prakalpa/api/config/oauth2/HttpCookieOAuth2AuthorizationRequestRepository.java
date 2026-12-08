@@ -4,26 +4,24 @@ import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.security.oauth2.client.web.AuthorizationRequestRepository;
+import org.springframework.security.oauth2.client.web.HttpSessionOAuth2AuthorizationRequestRepository;
 import org.springframework.security.oauth2.core.endpoint.OAuth2AuthorizationRequest;
 import org.springframework.stereotype.Component;
-import org.springframework.util.SerializationUtils;
 
-import java.util.Base64;
 import java.util.Optional;
 
 @Component
 public class HttpCookieOAuth2AuthorizationRequestRepository
         implements AuthorizationRequestRepository<OAuth2AuthorizationRequest> {
 
-    public static final String OAUTH2_AUTH_REQUEST_COOKIE_NAME = "oauth2_auth_request";
     public static final String REDIRECT_URI_PARAM_COOKIE_NAME = "redirect_uri";
     private static final int COOKIE_EXPIRE_SECONDS = 180;
+    private final HttpSessionOAuth2AuthorizationRequestRepository delegate =
+            new HttpSessionOAuth2AuthorizationRequestRepository();
 
     @Override
     public OAuth2AuthorizationRequest loadAuthorizationRequest(HttpServletRequest request) {
-        return getCookie(request, OAUTH2_AUTH_REQUEST_COOKIE_NAME)
-                .map(cookie -> deserialize(cookie.getValue()))
-                .orElse(null);
+        return delegate.loadAuthorizationRequest(request);
     }
 
     @Override
@@ -32,25 +30,25 @@ public class HttpCookieOAuth2AuthorizationRequestRepository
                                          HttpServletResponse response) {
         if (authorizationRequest == null) {
             removeAuthorizationRequestCookies(request, response);
+            delegate.saveAuthorizationRequest(null, request, response);
             return;
         }
 
-        addCookie(response, OAUTH2_AUTH_REQUEST_COOKIE_NAME, serialize(authorizationRequest), COOKIE_EXPIRE_SECONDS);
+        delegate.saveAuthorizationRequest(authorizationRequest, request, response);
 
         String redirectUriAfterLogin = request.getParameter("redirectUri");
         if (redirectUriAfterLogin != null && !redirectUriAfterLogin.isBlank()) {
-            addCookie(response, REDIRECT_URI_PARAM_COOKIE_NAME, redirectUriAfterLogin, COOKIE_EXPIRE_SECONDS);
+            addCookie(request, response, REDIRECT_URI_PARAM_COOKIE_NAME, redirectUriAfterLogin, COOKIE_EXPIRE_SECONDS);
         }
     }
 
     @Override
     public OAuth2AuthorizationRequest removeAuthorizationRequest(HttpServletRequest request,
                                                                  HttpServletResponse response) {
-        return this.loadAuthorizationRequest(request);
+        return delegate.removeAuthorizationRequest(request, response);
     }
 
     public void removeAuthorizationRequestCookies(HttpServletRequest request, HttpServletResponse response) {
-        deleteCookie(request, response, OAUTH2_AUTH_REQUEST_COOKIE_NAME);
         deleteCookie(request, response, REDIRECT_URI_PARAM_COOKIE_NAME);
     }
 
@@ -66,11 +64,13 @@ public class HttpCookieOAuth2AuthorizationRequestRepository
         return Optional.empty();
     }
 
-    private void addCookie(HttpServletResponse response, String name, String value, int maxAge) {
+    private void addCookie(HttpServletRequest request, HttpServletResponse response,
+                           String name, String value, int maxAge) {
         Cookie cookie = new Cookie(name, value);
         cookie.setPath("/");
         cookie.setHttpOnly(true);
-        cookie.setSecure(true);
+        cookie.setSecure(request.isSecure());
+        cookie.setAttribute("SameSite", "Lax");
         cookie.setMaxAge(maxAge);
         response.addCookie(cookie);
     }
@@ -82,18 +82,12 @@ public class HttpCookieOAuth2AuthorizationRequestRepository
                 if (cookie.getName().equals(name)) {
                     cookie.setValue("");
                     cookie.setPath("/");
+                    cookie.setSecure(request.isSecure());
+                    cookie.setAttribute("SameSite", "Lax");
                     cookie.setMaxAge(0);
                     response.addCookie(cookie);
                 }
             }
         }
-    }
-
-    private String serialize(OAuth2AuthorizationRequest object) {
-        return Base64.getUrlEncoder().encodeToString(SerializationUtils.serialize(object));
-    }
-
-    private OAuth2AuthorizationRequest deserialize(String cookie) {
-        return (OAuth2AuthorizationRequest) SerializationUtils.deserialize(Base64.getUrlDecoder().decode(cookie));
     }
 }

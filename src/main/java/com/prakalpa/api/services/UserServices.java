@@ -1,9 +1,14 @@
 package com.prakalpa.api.services;
 
+import com.prakalpa.api.models.Roles;
+import com.prakalpa.api.repository.RoleRepository;
 import com.prakalpa.api.repository.UserRepository;
 import com.prakalpa.api.interfacedto.UserInfo;
 import com.prakalpa.api.models.Users;
+import com.prakalpa.api.config.CustomUserDetails;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.security.core.userdetails.UserDetails;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
@@ -14,6 +19,12 @@ public class UserServices implements UserInfo {
 
     @Autowired
     private UserRepository userRepository;
+
+    @Autowired
+    private PasswordEncoder passwordEncoder;
+
+    @Autowired
+    private RoleRepository roleRepository;
 
 
     @Override
@@ -39,6 +50,23 @@ public class UserServices implements UserInfo {
 
     public Optional<Users> findOne(Long id){
         return userRepository.findById(id);
+    }
+
+    public UserDetails findOrCreateOAuthUser(String email, String name) {
+        Users userEntity = userRepository.findByEmail(email)
+                .orElseGet(() -> {
+                    Roles userRole = roleRepository.findByRoleName("ROLE_USERS")
+                            .orElseThrow(() -> new IllegalStateException("Role not found: ROLE_USERS"));
+                    Users newUser = new Users();
+                    newUser.setEmail(email);
+                    newUser.setUsername(email);
+                    newUser.setFirstName(name);
+                    newUser.setPassword(passwordEncoder.encode(java.util.UUID.randomUUID().toString()));
+                    newUser.setRoles(userRole);
+                    return userRepository.save(newUser);
+                });
+
+        return new CustomUserDetails(userEntity);
     }
 
 }
