@@ -5,6 +5,7 @@ import com.prakalpa.api.config.JwtTokenProvider;
 import com.prakalpa.api.dto.AuthResponse;
 import com.prakalpa.api.dto.OAuthLoginRequest;
 import com.prakalpa.api.models.Users;
+import com.prakalpa.api.services.GitTokenStorageService;
 import com.prakalpa.api.services.OAuthTokenVerificationService;
 import com.prakalpa.api.services.UserServices;
 import jakarta.servlet.http.HttpServletResponse;
@@ -34,19 +35,23 @@ import java.util.stream.Collectors;
 @RequestMapping("/api/v1/auth/oauth")
 public class OAuthAuthorizeController {
 
-    private static final Set<String> SUPPORTED_PROVIDERS = Set.of("google", "github");
+    private static final Set<String> SUPPORTED_PROVIDERS = Set.of("google", "github", "bitbucket", "gitlab");
+    private static final Set<String> GIT_PROVIDERS = Set.of("GITHUB", "BITBUCKET", "GITLAB");
 
     private final OAuthTokenVerificationService tokenVerificationService;
     private final UserServices userServices;
     private final JwtTokenProvider tokenProvider;
+    private final GitTokenStorageService gitTokenStorageService;
 
     public OAuthAuthorizeController(
             OAuthTokenVerificationService tokenVerificationService,
             UserServices userServices,
-            JwtTokenProvider tokenProvider) {
+            JwtTokenProvider tokenProvider,
+            GitTokenStorageService gitTokenStorageService) {
         this.tokenVerificationService = tokenVerificationService;
         this.userServices = userServices;
         this.tokenProvider = tokenProvider;
+        this.gitTokenStorageService = gitTokenStorageService;
     }
 
     @GetMapping("/authorize")
@@ -97,6 +102,12 @@ public class OAuthAuthorizeController {
                 if (entity.getRoles() != null) {
                     role = entity.getRoles().getRoleName();
                 }
+            }
+            if (userId != null
+                    && GIT_PROVIDERS.contains(verifiedUser.provider())
+                    && verifiedUser.accessToken() != null
+                    && !verifiedUser.accessToken().isBlank()) {
+                gitTokenStorageService.saveOAuthGitToken(userId, verifiedUser.accessToken());
             }
             return ResponseEntity.ok(new AuthResponse(jwt, userId, role));
         } catch (IllegalArgumentException ex) {

@@ -69,8 +69,10 @@ jobs:
           script: |
             # Set repository image name in lowercase
             IMAGE_URL="ghcr.io/it13manoj/jira-tool:latest"
-            ENV_FILE="/var/apps/java-app/jira-tool/.env"
             
+            ENV_FILE="/var/apps/java-app/jira-tool/.env"
+
+
             # Pull latest public image
             docker pull $IMAGE_URL
 

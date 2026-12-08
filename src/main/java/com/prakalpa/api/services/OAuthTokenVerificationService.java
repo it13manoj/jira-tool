@@ -4,18 +4,29 @@ import com.prakalpa.api.dto.OAuthLoginRequest;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.stereotype.Service;
+import org.springframework.util.LinkedMultiValueMap;
+import org.springframework.util.MultiValueMap;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 
 @Service
 public class OAuthTokenVerificationService {
 
-    public record VerifiedOAuthUser(String provider, String providerId, String email, String name, String avatarUrl) {}
+    public record VerifiedOAuthUser(
+            String provider,
+            String providerId,
+            String email,
+            String name,
+            String avatarUrl,
+            String accessToken) {}
 
     private static final ParameterizedTypeReference<Map<String, Object>> MAP_TYPE =
             new ParameterizedTypeReference<>() {};
@@ -26,15 +37,27 @@ public class OAuthTokenVerificationService {
     private final String googleClientId;
     private final String githubClientId;
     private final String githubClientSecret;
+    private final String bitbucketClientId;
+    private final String bitbucketClientSecret;
+    private final String gitlabClientId;
+    private final String gitlabClientSecret;
 
     public OAuthTokenVerificationService(
             @Value("${spring.security.oauth2.client.registration.google.client-id:}") String googleClientId,
             @Value("${spring.security.oauth2.client.registration.github.client-id:}") String githubClientId,
-            @Value("${spring.security.oauth2.client.registration.github.client-secret:}") String githubClientSecret) {
+            @Value("${spring.security.oauth2.client.registration.github.client-secret:}") String githubClientSecret,
+            @Value("${spring.security.oauth2.client.registration.bitbucket.client-id:}") String bitbucketClientId,
+            @Value("${spring.security.oauth2.client.registration.bitbucket.client-secret:}") String bitbucketClientSecret,
+            @Value("${spring.security.oauth2.client.registration.gitlab.client-id:}") String gitlabClientId,
+            @Value("${spring.security.oauth2.client.registration.gitlab.client-secret:}") String gitlabClientSecret) {
         this.restClient = RestClient.create();
         this.googleClientId = googleClientId;
         this.githubClientId = githubClientId;
         this.githubClientSecret = githubClientSecret;
+        this.bitbucketClientId = bitbucketClientId;
+        this.bitbucketClientSecret = bitbucketClientSecret;
+        this.gitlabClientId = gitlabClientId;
+        this.gitlabClientSecret = gitlabClientSecret;
     }
 
     public VerifiedOAuthUser verify(OAuthLoginRequest request) {
@@ -46,6 +69,8 @@ public class OAuthTokenVerificationService {
         return switch (provider) {
             case "google" -> verifyGoogle(request);
             case "github" -> verifyGitHub(request);
+            case "bitbucket" -> verifyBitbucket(request);
+            case "gitlab" -> verifyGitLab(request);
             default -> throw new IllegalArgumentException("Unsupported OAuth provider: " + request.getProvider());
         };
     }
@@ -80,7 +105,7 @@ public class OAuthTokenVerificationService {
             }
             String providerId = stringValue(tokenInfo.get("sub"));
             String avatarUrl = stringValue(tokenInfo.get("picture"));
-            return new VerifiedOAuthUser("GOOGLE", providerId, email, name, avatarUrl);
+            return new VerifiedOAuthUser("GOOGLE", providerId, email, name, avatarUrl, request.getAccessToken());
         }
 
         if (!isBlank(request.getAccessToken())) {
@@ -98,7 +123,7 @@ public class OAuthTokenVerificationService {
             }
             String providerId = stringValue(userInfo.get("sub"));
             String avatarUrl = stringValue(userInfo.get("picture"));
-            return new VerifiedOAuthUser("GOOGLE", providerId, email, name, avatarUrl);
+            return new VerifiedOAuthUser("GOOGLE", providerId, email, name, avatarUrl, request.getAccessToken().trim());
         }
 
         throw new IllegalArgumentException("Google idToken or accessToken is required");
@@ -134,7 +159,175 @@ public class OAuthTokenVerificationService {
         }
         String providerId = stringValue(userInfo.get("id"));
         String avatarUrl = stringValue(userInfo.get("avatar_url"));
-        return new VerifiedOAuthUser("GITHUB", providerId, email, name, avatarUrl);
+        return new VerifiedOAuthUser("GITHUB", providerId, email, name, avatarUrl, token);
+    }
+
+    private VerifiedOAuthUser verifyBitbucket(OAuthLoginRequest request) {
+        String token = isBlank(request.getAccessToken()) ? null : request.getAccessToken().trim();
+        if (token == null && !isBlank(request.getCode())) {
+            token = exchangeBitbucketCode(request.getCode().trim(), request.getRedirectUri(), request.getClientId());
+        }
+        if (isBlank(token)) {
+            throw new IllegalArgumentException("Bitbucket accessToken or code is required");
+        }
+
+        Map<String, Object> userInfo = fetchMap("https://api.bitbucket.org/2.0/user", token);
+        String username = stringValue(userInfo.get("username"));
+        String name = stringValue(userInfo.get("display_name"));
+        if (isBlank(name)) {
+            name = username;
+        }
+        String providerId = stringValue(userInfo.get("account_id"));
+        if (isBlank(providerId)) {
+            providerId = stringValue(userInfo.get("uuid"));
+        }
+
+        String avatarUrl = null;
+        Object linksObj = userInfo.get("links");
+        if (linksObj instanceof Map<?, ?> links && links.get("avatar") instanceof Map<?, ?> avatar) {
+            avatarUrl = stringValue(avatar.get("href"));
+        }
+
+        String email = fetchBitbucketPrimaryEmail(token);
+        if (isBlank(email)) {
+            if (isBlank(username)) {
+                throw new BadCredentialsException("Bitbucket user did not include an email or username");
+            }
+            email = username + "@users.noreply.bitbucket.org";
+        }
+        if (isBlank(name)) {
+            name = email;
+        }
+        return new VerifiedOAuthUser("BITBUCKET", providerId, email, name, avatarUrl, token);
+    }
+
+    private VerifiedOAuthUser verifyGitLab(OAuthLoginRequest request) {
+        String token = isBlank(request.getAccessToken()) ? null : request.getAccessToken().trim();
+        if (token == null && !isBlank(request.getCode())) {
+            token = exchangeGitLabCode(request.getCode().trim(), request.getRedirectUri(), request.getClientId());
+        }
+        if (isBlank(token)) {
+            throw new IllegalArgumentException("GitLab accessToken or code is required");
+        }
+
+        Map<String, Object> userInfo = fetchMap("https://gitlab.com/api/v4/user", token);
+        String providerId = stringValue(userInfo.get("id"));
+        String username = stringValue(userInfo.get("username"));
+        String name = stringValue(userInfo.get("name"));
+        if (isBlank(name)) {
+            name = username;
+        }
+        String email = stringValue(userInfo.get("email"));
+        if (isBlank(email)) {
+            if (isBlank(username)) {
+                throw new BadCredentialsException("GitLab user did not include an email or username");
+            }
+            email = username + "@users.noreply.gitlab.com";
+        }
+        if (isBlank(name)) {
+            name = email;
+        }
+        String avatarUrl = stringValue(userInfo.get("avatar_url"));
+        return new VerifiedOAuthUser("GITLAB", providerId, email, name, avatarUrl, token);
+    }
+
+    private String exchangeBitbucketCode(String code, String redirectUri, String clientIdOverride) {
+        String clientId = !isBlank(clientIdOverride) ? clientIdOverride.trim() : bitbucketClientId;
+        if (isBlank(clientId) || "not-configured".equals(clientId)
+                || isBlank(bitbucketClientSecret) || "not-configured".equals(bitbucketClientSecret)) {
+            throw new IllegalStateException("Bitbucket OAuth client credentials are not configured");
+        }
+        try {
+            String basicAuth = Base64.getEncoder().encodeToString(
+                    (clientId + ":" + bitbucketClientSecret).getBytes(StandardCharsets.UTF_8)
+            );
+            MultiValueMap<String, String> form = new LinkedMultiValueMap<>();
+            form.add("grant_type", "authorization_code");
+            form.add("code", code);
+            if (!isBlank(redirectUri)) {
+                form.add("redirect_uri", redirectUri.trim());
+            }
+
+            Map<String, Object> tokenResponse = restClient.post()
+                    .uri("https://bitbucket.org/site/oauth2/access_token")
+                    .header(HttpHeaders.AUTHORIZATION, "Basic " + basicAuth)
+                    .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                    .body(form)
+                    .retrieve()
+                    .body(MAP_TYPE);
+
+            String accessToken = tokenResponse == null ? null : stringValue(tokenResponse.get("access_token"));
+            if (isBlank(accessToken)) {
+                throw new BadCredentialsException("Bitbucket code exchange did not return an access token");
+            }
+            return accessToken;
+        } catch (RestClientException ex) {
+            throw new BadCredentialsException("Failed to exchange Bitbucket OAuth code", ex);
+        }
+    }
+
+    private String exchangeGitLabCode(String code, String redirectUri, String clientIdOverride) {
+        String clientId = !isBlank(clientIdOverride) ? clientIdOverride.trim() : gitlabClientId;
+        if (isBlank(clientId) || "not-configured".equals(clientId)
+                || isBlank(gitlabClientSecret) || "not-configured".equals(gitlabClientSecret)) {
+            throw new IllegalStateException("GitLab OAuth client credentials are not configured");
+        }
+        try {
+            MultiValueMap<String, String> form = new LinkedMultiValueMap<>();
+            form.add("client_id", clientId);
+            form.add("client_secret", gitlabClientSecret);
+            form.add("code", code);
+            form.add("grant_type", "authorization_code");
+            if (!isBlank(redirectUri)) {
+                form.add("redirect_uri", redirectUri.trim());
+            }
+
+            Map<String, Object> tokenResponse = restClient.post()
+                    .uri("https://gitlab.com/oauth/token")
+                    .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                    .body(form)
+                    .retrieve()
+                    .body(MAP_TYPE);
+
+            String accessToken = tokenResponse == null ? null : stringValue(tokenResponse.get("access_token"));
+            if (isBlank(accessToken)) {
+                throw new BadCredentialsException("GitLab code exchange did not return an access token");
+            }
+            return accessToken;
+        } catch (RestClientException ex) {
+            throw new BadCredentialsException("Failed to exchange GitLab OAuth code", ex);
+        }
+    }
+
+    private String fetchBitbucketPrimaryEmail(String accessToken) {
+        try {
+            Map<String, Object> response = fetchMap("https://api.bitbucket.org/2.0/user/emails", accessToken);
+            Object valuesObj = response.get("values");
+            if (!(valuesObj instanceof List<?> values)) {
+                return null;
+            }
+            for (Object item : values) {
+                if (item instanceof Map<?, ?> entry
+                        && Boolean.TRUE.equals(entry.get("is_primary"))
+                        && Boolean.TRUE.equals(entry.get("is_confirmed"))) {
+                    String email = stringValue(entry.get("email"));
+                    if (!isBlank(email)) {
+                        return email;
+                    }
+                }
+            }
+            for (Object item : values) {
+                if (item instanceof Map<?, ?> entry) {
+                    String email = stringValue(entry.get("email"));
+                    if (!isBlank(email)) {
+                        return email;
+                    }
+                }
+            }
+            return null;
+        } catch (RuntimeException ex) {
+            return null;
+        }
     }
 
     private String exchangeGitHubCode(String code, String redirectUri) {

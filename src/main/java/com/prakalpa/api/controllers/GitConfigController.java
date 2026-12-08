@@ -3,6 +3,7 @@ package com.prakalpa.api.controllers;
 import com.prakalpa.api.models.UserGitConfig;
 import com.prakalpa.api.repository.UserGitConfigRepository;
 import com.prakalpa.api.services.AuthUserService;
+import com.prakalpa.api.services.GitTokenStorageService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.ResponseEntity;
@@ -10,10 +11,6 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.RestClient;
 
-import javax.crypto.Cipher;
-import javax.crypto.spec.SecretKeySpec;
-import java.nio.charset.StandardCharsets;
-import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -24,7 +21,6 @@ import java.util.concurrent.CompletableFuture;
 @RequestMapping("/api/v1/users/git")
 public class GitConfigController {
 
-    private static final String SECRET_KEY = "Your32ByteLongSecretKeyHere!!!!!"; // 32 bytes for AES-256
     private static final String WEBHOOK_ENDPOINT_URL = "https://api.wdpcare.com/api/v1/users/git/webhook";
     private static final Random RANDOM = new Random();
 
@@ -33,6 +29,9 @@ public class GitConfigController {
 
     @Autowired
     private AuthUserService authUserService;
+
+    @Autowired
+    private GitTokenStorageService gitTokenStorageService;
 
     // ==========================================
     // 1. SAVE OR UPDATE CONFIGURATION
@@ -86,17 +85,24 @@ public class GitConfigController {
             String gitToken = request.get("gitToken");
             String geminiKey = request.get("geminiApiKey");
 
-            if (repoPath.isBlank() || gitToken == null || geminiKey == null) {
-                return ResponseEntity.badRequest().body(Map.of("success", false, "error", "Invalid or missing parameter values"));
-            }
-
             UserGitConfig config = configRepository.findByUserId(userId)
                     .orElseGet(UserGitConfig::new);
 
+            boolean hasExistingGitToken = config.getEncryptedGitToken() != null && !config.getEncryptedGitToken().isBlank();
+            if (repoPath.isBlank() || ((gitToken == null || gitToken.isBlank()) && !hasExistingGitToken)) {
+                return ResponseEntity.badRequest().body(Map.of("success", false, "error", "Invalid or missing parameter values"));
+            }
+
             config.setUserId(userId);
             config.setRepoPath(repoPath);
-            config.setEncryptedGitToken(encrypt(gitToken));
-            config.setEncryptedGeminiApiKey(encrypt(geminiKey));
+            if (gitToken != null && !gitToken.isBlank()) {
+                config.setEncryptedGitToken(encrypt(gitToken));
+            }
+            if (geminiKey != null) {
+                config.setEncryptedGeminiApiKey(encrypt(geminiKey));
+            } else if (config.getEncryptedGeminiApiKey() == null) {
+                config.setEncryptedGeminiApiKey("");
+            }
 
             configRepository.save(config);
 
@@ -437,33 +443,11 @@ public class GitConfigController {
     // AES ENCRYPTION & DECRYPTION
     // ==========================================
     private String encrypt(String value) {
-        if (value == null || value.isBlank()) return "";
-        try {
-            SecretKeySpec keySpec = new SecretKeySpec(SECRET_KEY.getBytes(StandardCharsets.UTF_8), "AES");
-            Cipher cipher = Cipher.getInstance("AES");
-            cipher.init(Cipher.ENCRYPT_MODE, keySpec);
-
-            byte[] encryptedBytes = cipher.doFinal(value.getBytes(StandardCharsets.UTF_8));
-            return Base64.getEncoder().encodeToString(encryptedBytes);
-        } catch (Exception e) {
-            throw new RuntimeException("Error encrypting sensitive key", e);
-        }
+        return gitTokenStorageService.encrypt(value);
     }
 
     private String decrypt(String encryptedValue) {
-        if (encryptedValue == null || encryptedValue.isBlank()) return "";
-        try {
-            SecretKeySpec keySpec = new SecretKeySpec(SECRET_KEY.getBytes(StandardCharsets.UTF_8), "AES");
-            Cipher cipher = Cipher.getInstance("AES");
-            cipher.init(Cipher.DECRYPT_MODE, keySpec);
-
-            byte[] decodedBytes = Base64.getDecoder().decode(encryptedValue);
-            byte[] decryptedBytes = cipher.doFinal(decodedBytes);
-
-            return new String(decryptedBytes, StandardCharsets.UTF_8);
-        } catch (Exception e) {
-            return encryptedValue;
-        }
+        return gitTokenStorageService.decrypt(encryptedValue);
     }
 
 
