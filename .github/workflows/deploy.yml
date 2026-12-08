@@ -77,6 +77,30 @@ jobs:
             docker stop java-app || true
             docker rm java-app || true
 
+            # Locate .env file on the server if present
+            ENV_ARGS=""
+            for candidate in "$HOME/.env" "/root/.env" "/opt/jira-tool/.env" "/var/www/.env"; do
+              if [ -f "$candidate" ]; then
+                echo "Using env file: $candidate"
+                ENV_ARGS="--env-file $candidate"
+                break
+              fi
+            done
+
+            # Pass GitHub secrets only when non-empty so they don't override .env
+            if [ -n "${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}" ]; then
+              ENV_ARGS="$ENV_ARGS -e GOOGLE_OAUTH_CLIENT_ID=${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}"
+            fi
+            if [ -n "${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}" ]; then
+              ENV_ARGS="$ENV_ARGS -e GOOGLE_OAUTH_CLIENT_SECRET=${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}"
+            fi
+            if [ -n "${{ secrets.GITHUB_OAUTH_CLIENT_ID }}" ]; then
+              ENV_ARGS="$ENV_ARGS -e GITHUB_OAUTH_CLIENT_ID=${{ secrets.GITHUB_OAUTH_CLIENT_ID }}"
+            fi
+            if [ -n "${{ secrets.GITHUB_OAUTH_CLIENT_SECRET }}" ]; then
+              ENV_ARGS="$ENV_ARGS -e GITHUB_OAUTH_CLIENT_SECRET=${{ secrets.GITHUB_OAUTH_CLIENT_SECRET }}"
+            fi
+
             # Run updated container
             docker run -d \
               --name java-app \
@@ -84,10 +108,7 @@ jobs:
               --add-host=host.docker.internal:host-gateway \
               -p 9091:9091 \
               -e SPRING_DATASOURCE_URL="jdbc:mysql://host.docker.internal:3306/prakalpa" \
-              -e GOOGLE_OAUTH_CLIENT_ID="${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}" \
-              -e GOOGLE_OAUTH_CLIENT_SECRET="${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}" \
-              -e GITHUB_OAUTH_CLIENT_ID="${{ secrets.GITHUB_OAUTH_CLIENT_ID }}" \
-              -e GITHUB_OAUTH_CLIENT_SECRET="${{ secrets.GITHUB_OAUTH_CLIENT_SECRET }}" \
+              $ENV_ARGS \
               $IMAGE_URL
 
             # Verify container started and OAuth authorize endpoint responds (302)
