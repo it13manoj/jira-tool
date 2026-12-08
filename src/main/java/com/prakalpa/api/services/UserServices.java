@@ -54,15 +54,22 @@ public class UserServices implements UserInfo {
 
     public UserDetails findOrCreateOAuthUser(String email, String name) {
         Users userEntity = userRepository.findByEmail(email)
+                .or(() -> userRepository.findByUsername(email))
                 .orElseGet(() -> {
                     Roles userRole = roleRepository.findByRoleName("ROLE_USERS")
+                            .or(() -> roleRepository.findById(2L))
                             .orElseThrow(() -> new IllegalStateException("Role not found: ROLE_USERS"));
                     Users newUser = new Users();
                     newUser.setEmail(email);
                     newUser.setUsername(email);
-                    newUser.setFirstName(name);
+                    if (name != null && !name.isBlank()) {
+                        String trimmedName = name.trim();
+                        newUser.setFirstName(trimmedName.length() > 50 ? trimmedName.substring(0, 50) : trimmedName);
+                    }
                     newUser.setPassword(passwordEncoder.encode(java.util.UUID.randomUUID().toString()));
                     newUser.setRoles(userRole);
+                    newUser.setEnabled(true);
+                    newUser.setAccountNonLocked(true);
                     return userRepository.save(newUser);
                 });
 
