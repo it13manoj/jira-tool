@@ -1,8 +1,11 @@
 package com.prakalpa.api.config;
 
+import com.prakalpa.api.security.oauth2.HttpCookieOAuth2AuthorizationRequestRepository;
+import com.prakalpa.api.security.oauth2.OAuth2AuthenticationFailureHandler;
+import com.prakalpa.api.security.oauth2.OAuth2AuthenticationSuccessHandler;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.http.HttpMethod; // Added Import
+import org.springframework.http.HttpMethod;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.dao.DaoAuthenticationProvider;
 import org.springframework.security.config.annotation.authentication.configuration.AuthenticationConfiguration;
@@ -26,10 +29,21 @@ public class SecurityConfig {
 
     private final JwtAuthenticationFilter jwtAuthenticationFilter;
     private final UserDetailsService userDetailsService;
+    private final HttpCookieOAuth2AuthorizationRequestRepository cookieAuthorizationRequestRepository;
+    private final OAuth2AuthenticationSuccessHandler oAuth2AuthenticationSuccessHandler;
+    private final OAuth2AuthenticationFailureHandler oAuth2AuthenticationFailureHandler;
 
-    public SecurityConfig(JwtAuthenticationFilter jwtAuthenticationFilter, UserDetailsService userDetailsService) {
+    public SecurityConfig(
+            JwtAuthenticationFilter jwtAuthenticationFilter,
+            UserDetailsService userDetailsService,
+            HttpCookieOAuth2AuthorizationRequestRepository cookieAuthorizationRequestRepository,
+            OAuth2AuthenticationSuccessHandler oAuth2AuthenticationSuccessHandler,
+            OAuth2AuthenticationFailureHandler oAuth2AuthenticationFailureHandler) {
         this.jwtAuthenticationFilter = jwtAuthenticationFilter;
         this.userDetailsService = userDetailsService;
+        this.cookieAuthorizationRequestRepository = cookieAuthorizationRequestRepository;
+        this.oAuth2AuthenticationSuccessHandler = oAuth2AuthenticationSuccessHandler;
+        this.oAuth2AuthenticationFailureHandler = oAuth2AuthenticationFailureHandler;
     }
 
     @Bean
@@ -53,7 +67,6 @@ public class SecurityConfig {
     public CorsConfigurationSource corsConfigurationSource() {
         CorsConfiguration configuration = new CorsConfiguration();
 
-        // Allowed origin domains
         configuration.setAllowedOrigins(List.of(
                 "https://jira-mocha.vercel.app",
                 "https://wdpcare.com",
@@ -80,15 +93,24 @@ public class SecurityConfig {
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authenticationProvider(authenticationProvider())
                 .authorizeHttpRequests(auth -> auth
-                        // Permit preflight OPTIONS requests for ALL paths
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
-                        // Permit public auth endpoints
-                        .requestMatchers("/api/v1/auth/**", "/api/v1/public/**").permitAll()
+                        .requestMatchers("/api/v1/auth/**", "/api/v1/public/**", "/error").permitAll()
                         .requestMatchers("/api/v1/admin/**").hasAuthority("ROLE_ADMIN")
-                        .requestMatchers("/api/v1/seo/**").hasAnyAuthority("ROLE_SEO","ROLE_SEOMANAGER","ROLE_SEOLEADS", "ROLE_ADMIN","ROLE_HR")
-                        .requestMatchers("/api/v1/sales/**").hasAnyAuthority("ROLE_SALESMANGER","ROLE_SALESLEAD", "ROLE_ADMIN","ROLE_HR")
-                        .requestMatchers("/api/v1/users/**").hasAnyAuthority("ROLE_HR","ROLE_USERS", "ROLE_ENGINEER","ROLE_DEVELOPER","ROLE_ADMIN")
+                        .requestMatchers("/api/v1/seo/**").hasAnyAuthority("ROLE_SEO", "ROLE_SEOMANAGER", "ROLE_SEOLEADS", "ROLE_ADMIN", "ROLE_HR")
+                        .requestMatchers("/api/v1/sales/**").hasAnyAuthority("ROLE_SALESMANGER", "ROLE_SALESLEAD", "ROLE_ADMIN", "ROLE_HR")
+                        .requestMatchers("/api/v1/users/**").hasAnyAuthority("ROLE_HR", "ROLE_USERS", "ROLE_ENGINEER", "ROLE_DEVELOPER", "ROLE_ADMIN")
                         .anyRequest().authenticated()
+                )
+                .oauth2Login(oauth2 -> oauth2
+                        .authorizationEndpoint(authorization -> authorization
+                                .baseUri("/api/v1/auth/oauth/authorization")
+                                .authorizationRequestRepository(cookieAuthorizationRequestRepository)
+                        )
+                        .redirectionEndpoint(redirection -> redirection
+                                .baseUri("/api/v1/auth/oauth/callback/*")
+                        )
+                        .successHandler(oAuth2AuthenticationSuccessHandler)
+                        .failureHandler(oAuth2AuthenticationFailureHandler)
                 )
                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);
 
