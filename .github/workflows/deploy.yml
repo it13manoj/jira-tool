@@ -67,15 +67,29 @@ jobs:
           key: ${{ secrets.SERVER_SSH_KEY }}
           port: ${{ secrets.SERVER_PORT }}
           script: |
+            set -e
             # Set repository image name in lowercase
             IMAGE_URL="ghcr.io/it13manoj/jira-tool:latest"
 
             # Pull latest public image
             docker pull $IMAGE_URL
 
-            # Stop and remove existing container if running
+            # Stop and remove existing container (by name or any container using port 9091)
             docker stop java-app || true
             docker rm java-app || true
+            PORT_CONTAINERS=$(docker ps -aq --filter "publish=9091" || true)
+            if [ -n "$PORT_CONTAINERS" ]; then
+              docker stop $PORT_CONTAINERS || true
+              docker rm $PORT_CONTAINERS || true
+            fi
+
+            # Check if a non-Docker host process is still holding port 9091
+            if ss -tln 2>/dev/null | grep -q ':9091 '; then
+              echo "ERROR: Port 9091 is still in use by a host process (not Docker):"
+              ss -tulpn 2>/dev/null | grep ':9091 ' || true
+              echo "Stop that service/process on the server (e.g. systemctl stop ... or kill <PID>) and re-run."
+              exit 1
+            fi
 
             # Locate .env file on the server if present
             ENV_ARGS=""
