@@ -1,20 +1,49 @@
 package com.prakalpa.api.controllers;
 
+import com.prakalpa.api.config.JwtTokenProvider;
+import com.prakalpa.api.dto.AuthResponse;
+import com.prakalpa.api.dto.OAuthLoginRequest;
+import com.prakalpa.api.services.OAuthTokenVerificationService;
+import com.prakalpa.api.services.UserServices;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.util.UriComponentsBuilder;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 @RestController
 @RequestMapping("/api/v1/auth/oauth")
 public class OAuthAuthorizeController {
 
     private static final Set<String> SUPPORTED_PROVIDERS = Set.of("google", "github");
+
+    private final OAuthTokenVerificationService tokenVerificationService;
+    private final UserServices userServices;
+    private final JwtTokenProvider tokenProvider;
+
+    public OAuthAuthorizeController(
+            OAuthTokenVerificationService tokenVerificationService,
+            UserServices userServices,
+            JwtTokenProvider tokenProvider) {
+        this.tokenVerificationService = tokenVerificationService;
+        this.userServices = userServices;
+        this.tokenProvider = tokenProvider;
+    }
 
     @GetMapping("/authorize")
     public void authorize(@RequestParam String provider,
@@ -34,5 +63,29 @@ public class OAuthAuthorizeController {
         }
 
         response.sendRedirect(builder.build().toUriString());
+    }
+
+    @PostMapping({"/login", "/callback"})
+    public ResponseEntity<?> oauthLogin(@RequestBody OAuthLoginRequest request) {
+        try {
+            OAuthTokenVerificationService.VerifiedOAuthUser verifiedUser =
+                    tokenVerificationService.verify(request);
+            UserDetails user = userServices.findOrCreateOAuthUser(
+                    verifiedUser.email(),
+                    verifiedUser.name()
+            );
+            Authentication authentication = UsernamePasswordAuthenticationToken.authenticated(
+                    user, null, user.getAuthorities()
+            );
+            List<String> roles = user.getAuthorities().stream()
+                    .map(GrantedAuthority::getAuthority)
+                    .collect(Collectors.toList());
+            String jwt = tokenProvider.generateToken(authentication, roles);
+            return ResponseEntity.ok(new AuthResponse(jwt));
+        } catch (IllegalArgumentException ex) {
+            return ResponseEntity.badRequest().body(ex.getMessage());
+        } catch (BadCredentialsException ex) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(ex.getMessage());
+        }
     }
 }
