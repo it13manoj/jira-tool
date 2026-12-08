@@ -10,6 +10,7 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.userdetails.UserDetails;
+import org.springframework.security.oauth2.client.authentication.OAuth2AuthenticationToken;
 import org.springframework.security.oauth2.core.user.OAuth2User;
 import org.springframework.security.web.authentication.SimpleUrlAuthenticationSuccessHandler;
 import org.springframework.stereotype.Component;
@@ -81,7 +82,20 @@ public class OAuth2AuthenticationSuccessHandler extends SimpleUrlAuthenticationS
             email = login + "@users.noreply.github.com";
         }
 
-        UserDetails user = userService.findOrCreateOAuthUser(email, name);
+        String provider = authentication instanceof OAuth2AuthenticationToken oauthToken
+                ? oauthToken.getAuthorizedClientRegistrationId()
+                : "OAUTH";
+        Object rawId = oAuth2User.getAttribute("sub");
+        if (rawId == null) {
+            rawId = oAuth2User.getAttribute("id");
+        }
+        String providerId = rawId != null ? String.valueOf(rawId) : null;
+        String avatarUrl = oAuth2User.getAttribute("picture");
+        if (avatarUrl == null) {
+            avatarUrl = oAuth2User.getAttribute("avatar_url");
+        }
+
+        UserDetails user = userService.findOrCreateOAuthUser(provider, providerId, email, name, avatarUrl);
         Authentication userAuthentication = UsernamePasswordAuthenticationToken.authenticated(
                 user, null, user.getAuthorities());
         List<String> roles = user.getAuthorities().stream()

@@ -55,13 +55,26 @@ public class UserController {
 
     @PostMapping("/auth/register")
     public ResponseEntity<?> registerUser(@RequestBody Users user) {
-        Roles roles = roleServices.findById(user.getRoles().getId());
+        Roles roles = resolveRole(user);
         if (roles == null) {
-            return ResponseEntity.badRequest().body("Error: Role not found with ID " + roles);
+            return ResponseEntity.badRequest().body("Error: Role not found");
         }
+        String username = firstNonBlank(user.getUsername(), user.getEmail());
+        if (username == null) {
+            return ResponseEntity.badRequest().body("Error: Username or email is required");
+        }
+        if (userServices.getUsers(username) != null) {
+            return ResponseEntity.badRequest().body("Error: Username is already taken");
+        }
+        if (user.getPassword() == null || user.getPassword().isBlank()) {
+            return ResponseEntity.badRequest().body("Error: Password is required");
+        }
+        user.setUsername(username);
+        user.setEmail(firstNonBlank(user.getEmail(), username));
         user.setRoles(roles);
-        System.out.println(user.toString());
-        user.setEmail(user.getUsername());
+        if (user.getAuthProvider() == null || user.getAuthProvider().isBlank()) {
+            user.setAuthProvider("LOCAL");
+        }
         user.setPassword(passwordEncoder.encode(user.getPassword()));
         userServices.create(user);
         return ResponseEntity.ok("Registered successfully!");
@@ -87,12 +100,21 @@ public class UserController {
                     .map(GrantedAuthority::getAuthority)
                     .collect(Collectors.toList());
 
-
-            // 3. Generate JWT Token
+            // 4. Generate JWT Token
             String jwt = tokenProvider.generateToken(authentication, roles);
 
-            // 4. Return token response
-            return ResponseEntity.ok(new AuthResponse(jwt));
+            Long userId = null;
+            String role = roles.isEmpty() ? null : roles.get(0);
+            if (authentication.getPrincipal() instanceof CustomUserDetails customUserDetails) {
+                Users entity = customUserDetails.getUserDetails();
+                userId = entity.getId();
+                if (entity.getRoles() != null) {
+                    role = entity.getRoles().getRoleName();
+                }
+            }
+
+            // 5. Return token response
+            return ResponseEntity.ok(new AuthResponse(jwt, userId, role));
 
         } catch (AuthenticationException e) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
@@ -113,14 +135,44 @@ public class UserController {
     }
 
     @PostMapping(path = "/users/create")
-    public ResponseEntity<?> createUsers(@RequestBody Users users){
-        Roles roles = roleServices.findById(users.getRoles().getId());
+    public ResponseEntity<?> createUsers(@RequestBody Users users) {
+        Roles roles = resolveRole(users);
         if (roles == null) {
-            return ResponseEntity.badRequest().body("Error: Role not found with ID " + roles);
+            return ResponseEntity.badRequest().body("Error: Role not found");
         }
+        String username = firstNonBlank(users.getUsername(), users.getEmail());
+        if (username == null) {
+            return ResponseEntity.badRequest().body("Error: Username or email is required");
+        }
+        if (userServices.getUsers(username) != null) {
+            return ResponseEntity.badRequest().body("Error: Username is already taken");
+        }
+        String rawPassword = firstNonBlank(users.getPassword(), username);
+        users.setUsername(username);
+        users.setEmail(firstNonBlank(users.getEmail(), username));
         users.setRoles(roles);
-        users.setPassword(passwordEncoder.encode(users.getUsername()));
+        if (users.getAuthProvider() == null || users.getAuthProvider().isBlank()) {
+            users.setAuthProvider("LOCAL");
+        }
+        users.setPassword(passwordEncoder.encode(rawPassword));
         userServices.create(users);
         return ResponseEntity.ok("Registered successfully!");
+    }
+
+    private Roles resolveRole(Users user) {
+        if (user.getRoles() == null || user.getRoles().getId() == null) {
+            return null;
+        }
+        return roleServices.findById(user.getRoles().getId());
+    }
+
+    private static String firstNonBlank(String primary, String fallback) {
+        if (primary != null && !primary.isBlank()) {
+            return primary.trim();
+        }
+        if (fallback != null && !fallback.isBlank()) {
+            return fallback.trim();
+        }
+        return null;
     }
 }

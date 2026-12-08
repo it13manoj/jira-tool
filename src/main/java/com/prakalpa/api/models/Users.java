@@ -52,6 +52,15 @@ public class Users {
     @Column(name = "phone_number", length = 20)
     private String phoneNumber;
 
+    @Column(name = "auth_provider", length = 20)
+    private String authProvider = "LOCAL";
+
+    @Column(name = "provider_id", length = 100)
+    private String providerId;
+
+    @Column(name = "avatar_url", length = 500)
+    private String avatarUrl;
+
     // Automated Timestamp Auditing
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)

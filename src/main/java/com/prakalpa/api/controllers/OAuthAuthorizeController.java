@@ -2,6 +2,7 @@ package com.prakalpa.api.controllers;
 
 import com.prakalpa.api.config.CustomUserDetails;
 import com.prakalpa.api.config.JwtTokenProvider;
+import com.prakalpa.api.dto.AuthResponse;
 import com.prakalpa.api.dto.OAuthLoginRequest;
 import com.prakalpa.api.models.Users;
 import com.prakalpa.api.services.OAuthTokenVerificationService;
@@ -74,8 +75,11 @@ public class OAuthAuthorizeController {
             OAuthTokenVerificationService.VerifiedOAuthUser verifiedUser =
                     tokenVerificationService.verify(request);
             UserDetails user = userServices.findOrCreateOAuthUser(
+                    verifiedUser.provider(),
+                    verifiedUser.providerId(),
                     verifiedUser.email(),
-                    verifiedUser.name()
+                    verifiedUser.name(),
+                    verifiedUser.avatarUrl()
             );
             Authentication authentication = UsernamePasswordAuthenticationToken.authenticated(
                     user, null, user.getAuthorities()
@@ -85,17 +89,16 @@ public class OAuthAuthorizeController {
                     .collect(Collectors.toList());
             String jwt = tokenProvider.generateToken(authentication, roles);
 
-            Map<String, Object> responseBody = new HashMap<>();
-            responseBody.put("token", jwt);
-            responseBody.put("tokenType", "Bearer");
+            Long userId = null;
+            String role = roles.isEmpty() ? null : roles.get(0);
             if (user instanceof CustomUserDetails customUserDetails) {
                 Users entity = customUserDetails.getUserDetails();
-                responseBody.put("userId", entity.getId());
-                responseBody.put("role", entity.getRoles() != null ? entity.getRoles().getRoleName() : null);
-            } else if (!roles.isEmpty()) {
-                responseBody.put("role", roles.get(0));
+                userId = entity.getId();
+                if (entity.getRoles() != null) {
+                    role = entity.getRoles().getRoleName();
+                }
             }
-            return ResponseEntity.ok(responseBody);
+            return ResponseEntity.ok(new AuthResponse(jwt, userId, role));
         } catch (IllegalArgumentException ex) {
             return ResponseEntity.badRequest().body(Map.of("message", ex.getMessage()));
         } catch (BadCredentialsException ex) {

@@ -53,8 +53,30 @@ public class UserServices implements UserInfo {
     }
 
     public UserDetails findOrCreateOAuthUser(String email, String name) {
-        Users userEntity = userRepository.findByEmail(email)
-                .or(() -> userRepository.findByUsername(email))
+        return findOrCreateOAuthUser("OAUTH", null, email, name, null);
+    }
+
+    public UserDetails findOrCreateOAuthUser(
+            String provider,
+            String providerId,
+            String email,
+            String name,
+            String avatarUrl) {
+        String normalizedProvider = (provider == null || provider.isBlank())
+                ? "OAUTH"
+                : provider.trim().toUpperCase();
+
+        Optional<Users> existing = Optional.empty();
+        if (providerId != null && !providerId.isBlank()) {
+            existing = userRepository.findByAuthProviderAndProviderId(normalizedProvider, providerId.trim());
+        }
+        if (existing.isEmpty() && email != null && !email.isBlank()) {
+            existing = userRepository.findByEmail(email)
+                    .or(() -> userRepository.findByUsername(email));
+        }
+
+        Users userEntity = existing
+                .map(user -> updateOAuthFieldsIfMissing(user, normalizedProvider, providerId, email, name, avatarUrl))
                 .orElseGet(() -> {
                     Roles userRole = roleRepository.findByRoleName("ROLE_USERS")
                             .or(() -> roleRepository.findById(2L))
@@ -62,10 +84,10 @@ public class UserServices implements UserInfo {
                     Users newUser = new Users();
                     newUser.setEmail(email);
                     newUser.setUsername(email);
-                    if (name != null && !name.isBlank()) {
-                        String trimmedName = name.trim();
-                        newUser.setFirstName(trimmedName.length() > 50 ? trimmedName.substring(0, 50) : trimmedName);
-                    }
+                    newUser.setFirstName(truncate(name, 50));
+                    newUser.setAuthProvider(normalizedProvider);
+                    newUser.setProviderId(providerId != null && !providerId.isBlank() ? providerId.trim() : null);
+                    newUser.setAvatarUrl(truncate(avatarUrl, 500));
                     newUser.setPassword(passwordEncoder.encode(java.util.UUID.randomUUID().toString()));
                     newUser.setRoles(userRole);
                     newUser.setEnabled(true);
@@ -74,6 +96,48 @@ public class UserServices implements UserInfo {
                 });
 
         return new CustomUserDetails(userEntity);
+    }
+
+    private Users updateOAuthFieldsIfMissing(
+            Users user,
+            String provider,
+            String providerId,
+            String email,
+            String name,
+            String avatarUrl) {
+        boolean changed = false;
+        if (user.getAuthProvider() == null || user.getAuthProvider().isBlank()) {
+            user.setAuthProvider(provider);
+            changed = true;
+        }
+        if ((user.getProviderId() == null || user.getProviderId().isBlank())
+                && providerId != null && !providerId.isBlank()) {
+            user.setProviderId(providerId.trim());
+            changed = true;
+        }
+        if ((user.getEmail() == null || user.getEmail().isBlank())
+                && email != null && !email.isBlank()) {
+            user.setEmail(email);
+            changed = true;
+        }
+        if ((user.getFirstName() == null || user.getFirstName().isBlank())
+                && name != null && !name.isBlank()) {
+            user.setFirstName(truncate(name, 50));
+            changed = true;
+        }
+        if (avatarUrl != null && !avatarUrl.isBlank() && !avatarUrl.equals(user.getAvatarUrl())) {
+            user.setAvatarUrl(truncate(avatarUrl, 500));
+            changed = true;
+        }
+        return changed ? userRepository.save(user) : user;
+    }
+
+    private static String truncate(String value, int maxLength) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.length() > maxLength ? trimmed.substring(0, maxLength) : trimmed;
     }
 
 }

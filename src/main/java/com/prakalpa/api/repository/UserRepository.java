@@ -18,4 +18,6 @@ public interface UserRepository extends JpaRepository<Users, Long> {
     Optional<Users> findById(Long id);
 
     Optional<Users> findByEmail(String email);
+
+    Optional<Users> findByAuthProviderAndProviderId(String authProvider, String providerId);
 }

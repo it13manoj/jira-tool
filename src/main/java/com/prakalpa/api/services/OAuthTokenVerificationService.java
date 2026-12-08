@@ -15,7 +15,7 @@ import java.util.Map;
 @Service
 public class OAuthTokenVerificationService {
 
-    public record VerifiedOAuthUser(String email, String name) {}
+    public record VerifiedOAuthUser(String provider, String providerId, String email, String name, String avatarUrl) {}
 
     private static final ParameterizedTypeReference<Map<String, Object>> MAP_TYPE =
             new ParameterizedTypeReference<>() {};
@@ -78,7 +78,9 @@ public class OAuthTokenVerificationService {
             if (isBlank(name)) {
                 name = email;
             }
-            return new VerifiedOAuthUser(email, name);
+            String providerId = stringValue(tokenInfo.get("sub"));
+            String avatarUrl = stringValue(tokenInfo.get("picture"));
+            return new VerifiedOAuthUser("GOOGLE", providerId, email, name, avatarUrl);
         }
 
         if (!isBlank(request.getAccessToken())) {
@@ -94,7 +96,9 @@ public class OAuthTokenVerificationService {
             if (isBlank(name)) {
                 name = email;
             }
-            return new VerifiedOAuthUser(email, name);
+            String providerId = stringValue(userInfo.get("sub"));
+            String avatarUrl = stringValue(userInfo.get("picture"));
+            return new VerifiedOAuthUser("GOOGLE", providerId, email, name, avatarUrl);
         }
 
         throw new IllegalArgumentException("Google idToken or accessToken is required");
@@ -128,7 +132,9 @@ public class OAuthTokenVerificationService {
         if (isBlank(name)) {
             name = email;
         }
-        return new VerifiedOAuthUser(email, name);
+        String providerId = stringValue(userInfo.get("id"));
+        String avatarUrl = stringValue(userInfo.get("avatar_url"));
+        return new VerifiedOAuthUser("GITHUB", providerId, email, name, avatarUrl);
     }
 
     private String exchangeGitHubCode(String code, String redirectUri) {
