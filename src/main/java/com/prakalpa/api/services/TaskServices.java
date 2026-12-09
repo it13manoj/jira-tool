@@ -61,13 +61,13 @@ public class TaskServices implements TasksInfo {
     }
 
     @Override
-    public Optional<Tasks> findOne(Long Id) {
-        return Optional.empty();
+    public Optional<Tasks> findOne(Long id) {
+        return taskReposigory.findById(id);
     }
 
     @Override
-    public Tasks findById(Long Id) {
-        return null;
+    public Tasks findById(Long id) {
+        return taskReposigory.findById(id).orElse(null);
     }
 
     public List<Tasks> AssignTask(){

@@ -2,30 +2,80 @@ package com.prakalpa.api.services;
 
 import com.prakalpa.api.interfacedto.CommentsInfo;
 import com.prakalpa.api.models.Comments;
+import com.prakalpa.api.models.Users;
+import com.prakalpa.api.repository.CommentsRepository;
+import com.prakalpa.api.repository.ProjectRepository;
+import com.prakalpa.api.repository.TaskReposigory;
+import com.prakalpa.api.repository.UserRepository;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.Optional;
 
 @Service
 public class CommentsServices implements CommentsInfo {
-    @Override
-    public void create(Comments comments) {
 
+    @Autowired
+    private CommentsRepository commentsRepository;
+
+    @Autowired
+    private AuthUserService authUserService;
+
+    @Autowired
+    private TaskReposigory taskReposigory;
+
+    @Autowired
+    private ProjectRepository projectRepository;
+
+    @Autowired
+    private UserRepository userRepository;
+
+    @Override
+    @Transactional
+    public void create(Comments comments) {
+        Users loggedInUser = authUserService.getLoggedInUser();
+        comments.setCreatedBy(loggedInUser);
+        if (comments.getTasks() != null && comments.getTasks().getId() != null) {
+            taskReposigory.findById(comments.getTasks().getId()).ifPresent(task -> {
+                comments.setTasks(task);
+                if (comments.getProjects() == null && task.getProjects() != null) {
+                    comments.setProjects(task.getProjects());
+                }
+                if (comments.getAssignTo() == null && task.getAssignTo() != null) {
+                    comments.setAssignTo(task.getAssignTo());
+                }
+            });
+        }
+        if (comments.getProjects() != null && comments.getProjects().getId() != null) {
+            projectRepository.findById(comments.getProjects().getId()).ifPresent(comments::setProjects);
+        }
+        if (comments.getAssignTo() != null && comments.getAssignTo().getId() != null) {
+            userRepository.findById(comments.getAssignTo().getId()).ifPresent(comments::setAssignTo);
+        }
+        if (comments.getAssignTo() == null) {
+            comments.setAssignTo(loggedInUser);
+        }
+        commentsRepository.save(comments);
     }
 
     @Override
     public List<Comments> findAll() {
-        return List.of();
+        return commentsRepository.findAll();
+    }
+
+    public List<Comments> findByTaskId(Long taskId) {
+        return commentsRepository.findByTasks_Id(taskId);
     }
 
     @Override
-    public Optional<Comments> findOne(Long Id) {
-        return Optional.empty();
+    public Optional<Comments> findOne(Long id) {
+        return commentsRepository.findById(id);
     }
 
     @Override
-    public Comments findById(Long Id) {
-        return null;
+    public Comments findById(Long id) {
+        return commentsRepository.findById(id).orElse(null);
     }
 }

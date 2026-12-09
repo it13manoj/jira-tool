@@ -1,5 +1,6 @@
 package com.prakalpa.api.controllers;
 
+import com.prakalpa.api.config.RoleConstants;
 import com.prakalpa.api.models.UserGitConfig;
 import com.prakalpa.api.repository.UserGitConfigRepository;
 import com.prakalpa.api.services.AuthUserService;
@@ -7,6 +8,7 @@ import com.prakalpa.api.services.GitTokenStorageService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.RestClient;
@@ -37,6 +39,7 @@ public class GitConfigController {
     // 1. SAVE OR UPDATE CONFIGURATION
     // ==========================================
 
+    @PreAuthorize(RoleConstants.HAS_INTEGRATION_ACCESS)
     @GetMapping("/config")
     public ResponseEntity<Map<String, Object>> getUserConfig() {
         try {
@@ -73,6 +76,26 @@ public class GitConfigController {
         }
     }
 
+    @GetMapping("/shared-config")
+    public ResponseEntity<Map<String, Object>> getSharedGitConfig() {
+        List<UserGitConfig> configs = configRepository.findAll();
+        Optional<UserGitConfig> shared = configs.stream()
+                .filter(c -> c.getRepoPath() != null && !c.getRepoPath().isBlank())
+                .findFirst();
+        if (shared.isEmpty()) {
+            return ResponseEntity.status(404).body(Map.of("success", false, "error", "No shared Git repository configured"));
+        }
+        UserGitConfig entity = shared.get();
+        return ResponseEntity.ok(Map.of(
+                "success", true,
+                "config", Map.of(
+                        "repoPath", entity.getRepoPath(),
+                        "configured", true
+                )
+        ));
+    }
+
+    @PreAuthorize(RoleConstants.HAS_INTEGRATION_ACCESS)
     @PostMapping("/save-config")
     public ResponseEntity<Map<String, Object>> saveConfig(@RequestBody Map<String, String> request) {
         try {
@@ -122,6 +145,7 @@ public class GitConfigController {
     // ==========================================
     // 2. MANUAL OR ON-DEMAND PR REVIEW & MERGE
     // ==========================================
+    @PreAuthorize(RoleConstants.HAS_INTEGRATION_ACCESS)
     @PostMapping("/review-and-merge")
     public ResponseEntity<Map<String, Object>> reviewAndMergePullRequest(@RequestBody Map<String, Object> request) {
         try {
@@ -455,6 +479,7 @@ public class GitConfigController {
     // ==========================================
     // 4. REJECT AND CLOSE PULL REQUEST
     // ==========================================
+    @PreAuthorize(RoleConstants.HAS_INTEGRATION_ACCESS)
     @PostMapping("/reject-pr")
     public ResponseEntity<Map<String, Object>> rejectPullRequest(@RequestBody Map<String, Object> request) {
         try {

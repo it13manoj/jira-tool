@@ -1,5 +1,6 @@
 package com.prakalpa.api.controllers;
 
+import com.prakalpa.api.config.RoleConstants;
 import com.prakalpa.api.models.CreateBranchRequest;
 import com.prakalpa.api.models.FetchRepositoriesRequest;
 import com.prakalpa.api.models.FetchTreeRequest;
@@ -12,6 +13,7 @@ import org.kohsuke.github.*;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.client.RestClient;
 
@@ -45,6 +47,7 @@ public class GitPortalController {
     }
 
     // 1. Connect & Verify Git Token
+    @PreAuthorize(RoleConstants.HAS_INTEGRATION_ACCESS)
     @PostMapping("/test-connection")
     public ResponseEntity<Map<String, Object>> testConnection(@RequestBody Map<String, String> request) {
         String gitToken = request.get("gitToken");
@@ -125,6 +128,7 @@ public class GitPortalController {
         return path;
     }
 
+    @PreAuthorize(RoleConstants.HAS_INTEGRATION_ACCESS)
     @PostMapping("/create-branch")
     public ResponseEntity<Map<String, Object>> createBranch(@RequestBody CreateBranchRequest request) {
         try {
@@ -158,12 +162,14 @@ public class GitPortalController {
         return ResponseEntity.ok(fileData);
     }
 
+    @PreAuthorize(RoleConstants.HAS_INTEGRATION_ACCESS)
     @PutMapping("/repository/file/commit")
     public ResponseEntity<Map<String, Object>> commitFile(@RequestBody FileRequest request) {
         Map<String, Object> commitResult = gitFileService.commitFile(request);
         return ResponseEntity.ok(commitResult);
     }
 
+    @PreAuthorize(RoleConstants.HAS_INTEGRATION_ACCESS)
     @PostMapping("/repository/commit-push")
     public ResponseEntity<Map<String, Object>> commitAndPush(@RequestBody FileRequest request) {
         Map<String, Object> result = gitFileService.commitAndPushFile(request);

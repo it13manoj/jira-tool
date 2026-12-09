@@ -9,6 +9,7 @@ import org.springframework.http.HttpMethod;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.dao.DaoAuthenticationProvider;
 import org.springframework.security.config.annotation.authentication.configuration.AuthenticationConfiguration;
+import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
@@ -24,6 +25,7 @@ import java.util.List;
 
 @Configuration
 @EnableWebSecurity
+@EnableMethodSecurity
 public class SecurityConfig {
 
     private final JwtAuthenticationFilter jwtAuthenticationFilter;
@@ -89,11 +91,11 @@ public class SecurityConfig {
                 .authenticationProvider(authenticationProvider)
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
-                        .requestMatchers("/api/v1/auth/**", "/api/v1/public/**", "/error").permitAll()
+                        .requestMatchers("/api/v1/auth/**", "/api/v1/public/**", "/api/v1/users/git/webhook", "/error").permitAll()
                         .requestMatchers("/api/v1/admin/**").hasAuthority("ROLE_ADMIN")
                         .requestMatchers("/api/v1/seo/**").hasAnyAuthority("ROLE_SEO", "ROLE_SEOMANAGER", "ROLE_SEOLEADS", "ROLE_ADMIN", "ROLE_HR")
                         .requestMatchers("/api/v1/sales/**").hasAnyAuthority("ROLE_SALESMANGER", "ROLE_SALESLEAD", "ROLE_ADMIN", "ROLE_HR")
-                        .requestMatchers("/api/v1/users/**").hasAnyAuthority("ROLE_HR", "ROLE_USERS", "ROLE_ENGINEER", "ROLE_DEVELOPER", "ROLE_ADMIN")
+                        .requestMatchers("/api/v1/users/**").hasAnyAuthority(RoleConstants.ALL_USER_ROLES)
                         .anyRequest().authenticated()
                 )
                 .oauth2Login(oauth2 -> oauth2

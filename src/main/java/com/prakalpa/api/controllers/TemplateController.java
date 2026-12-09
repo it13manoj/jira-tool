@@ -1,12 +1,12 @@
 package com.prakalpa.api.controllers;
 
+import com.prakalpa.api.config.RoleConstants;
 import com.prakalpa.api.models.Template;
 import com.prakalpa.api.services.AuthUserService;
 import com.prakalpa.api.services.TemplateServices;
-import com.prakalpa.api.services.UserServices;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
-import org.springframework.stereotype.Repository;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -20,6 +20,7 @@ public class TemplateController {
     @Autowired
     private AuthUserService authUserService;
 
+    @PreAuthorize(RoleConstants.HAS_MANAGEMENT_ACCESS)
     @PostMapping(path = "/template/create")
     public ResponseEntity<?> createTemplate(@RequestBody Template template){
         template.setCreatedBy(authUserService.getLoggedInUser());
