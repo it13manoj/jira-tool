@@ -2,11 +2,16 @@ package com.prakalpa.api.services;
 
 import com.prakalpa.api.interfacedto.TasksInfo;
 import com.prakalpa.api.models.*;
+import com.prakalpa.api.repository.AssignRepository;
 import com.prakalpa.api.repository.TaskReposigory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 @Service
@@ -31,6 +36,9 @@ public class TaskServices implements TasksInfo {
 
     @Autowired
     private UserServices userServices;
+
+    @Autowired
+    private AssignRepository assignRepository;
 
     @Override
     @Transactional
@@ -83,10 +91,21 @@ public class TaskServices implements TasksInfo {
         return taskReposigory.findById(id).orElse(null);
     }
 
-    public List<Tasks> AssignTask(){
-        Users CreatedBy = authUserService.getLoggedInUser();
-        Users assignTo = authUserService.getLoggedInUser();
-        return taskReposigory.findByCreatedByOrAssignTo(CreatedBy, assignTo);
+    public List<Tasks> AssignTask() {
+        Users loggedInUser = authUserService.getLoggedInUser();
+        Map<Long, Tasks> uniqueTasks = new LinkedHashMap<>();
+        for (Tasks t : taskReposigory.findByCreatedByOrAssignTo(loggedInUser, loggedInUser)) {
+            if (t != null && t.getId() != null) {
+                uniqueTasks.put(t.getId(), t);
+            }
+        }
+        for (Assigns assign : assignRepository.findByAssignTo(loggedInUser)) {
+            Tasks t = assign.getTasks();
+            if (t != null && t.getId() != null) {
+                uniqueTasks.putIfAbsent(t.getId(), t);
+            }
+        }
+        return new ArrayList<>(uniqueTasks.values());
     }
 
     public void changeState(Stages Stage, Long Id){

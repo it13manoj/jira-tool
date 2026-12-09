@@ -64,6 +64,15 @@ public class TaskController {
         if (assignToId == null) {
             assignToId = extractId(payload.get("assignToId"));
         }
+        if (assignToId == null) {
+            assignToId = extractId(payload.get("assigneeId"));
+        }
+        if (assignToId == null) {
+            assignToId = extractId(payload.get("assignee"));
+        }
+        if (assignToId == null) {
+            assignToId = extractId(payload.get("userId"));
+        }
         if (assignToId != null) {
             Users u = new Users();
             u.setId(assignToId);
