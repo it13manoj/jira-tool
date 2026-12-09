@@ -38,11 +38,20 @@ public class TaskServices implements TasksInfo {
         if (tasks.getStages() != null && tasks.getStages().getId() != null) {
             stageServices.findOne(tasks.getStages().getId()).ifPresent(tasks::setStages);
         }
+        if (tasks.getStages() == null || tasks.getStages().getId() == null) {
+            stageServices.findAll().stream().findFirst().ifPresent(tasks::setStages);
+        }
         if (tasks.getPriority() != null && tasks.getPriority().getId() != null) {
             priorityServices.findOne(tasks.getPriority().getId()).ifPresent(tasks::setPriority);
         }
+        if (tasks.getPriority() == null || tasks.getPriority().getId() == null) {
+            priorityServices.findAll().stream().findFirst().ifPresent(tasks::setPriority);
+        }
         if (tasks.getPermissions() != null && tasks.getPermissions().getId() != null) {
             permissionServices.findOne(tasks.getPermissions().getId()).ifPresent(tasks::setPermissions);
+        }
+        if (tasks.getPermissions() == null || tasks.getPermissions().getId() == null) {
+            permissionServices.findAll().stream().findFirst().ifPresent(tasks::setPermissions);
         }
         if (tasks.getProjects() != null && tasks.getProjects().getId() != null) {
             projectsServices.findOne(tasks.getProjects().getId()).ifPresent(tasks::setProjects);
@@ -50,7 +59,11 @@ public class TaskServices implements TasksInfo {
         if (tasks.getAssignTo() != null && tasks.getAssignTo().getId() != null) {
             userServices.findOne(tasks.getAssignTo().getId()).ifPresent(tasks::setAssignTo);
         }
-        tasks.setCreatedBy(authUserService.getLoggedInUser());
+        Users loggedInUser = authUserService.getLoggedInUser();
+        if (tasks.getAssignTo() == null || tasks.getAssignTo().getId() == null) {
+            tasks.setAssignTo(loggedInUser);
+        }
+        tasks.setCreatedBy(loggedInUser);
 
         return taskReposigory.save(tasks); // Return the saved Tasks object
     }
