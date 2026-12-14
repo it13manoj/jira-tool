@@ -35,6 +35,7 @@ public class OAuthTokenVerificationService {
 
     private final RestClient restClient;
     private final String googleClientId;
+    private final String googleClientSecret;
     private final String githubClientId;
     private final String githubClientSecret;
     private final String bitbucketClientId;
@@ -44,6 +45,7 @@ public class OAuthTokenVerificationService {
 
     public OAuthTokenVerificationService(
             @Value("${spring.security.oauth2.client.registration.google.client-id:}") String googleClientId,
+            @Value("${spring.security.oauth2.client.registration.google.client-secret:}") String googleClientSecret,
             @Value("${spring.security.oauth2.client.registration.github.client-id:}") String githubClientId,
             @Value("${spring.security.oauth2.client.registration.github.client-secret:}") String githubClientSecret,
             @Value("${spring.security.oauth2.client.registration.bitbucket.client-id:}") String bitbucketClientId,
@@ -52,6 +54,7 @@ public class OAuthTokenVerificationService {
             @Value("${spring.security.oauth2.client.registration.gitlab.client-secret:}") String gitlabClientSecret) {
         this.restClient = RestClient.create();
         this.googleClientId = googleClientId;
+        this.googleClientSecret = googleClientSecret;
         this.githubClientId = githubClientId;
         this.githubClientSecret = githubClientSecret;
         this.bitbucketClientId = bitbucketClientId;
@@ -76,9 +79,22 @@ public class OAuthTokenVerificationService {
     }
 
     private VerifiedOAuthUser verifyGoogle(OAuthLoginRequest request) {
-        if (!isBlank(request.getIdToken())) {
+        String idToken = isBlank(request.getIdToken()) ? null : request.getIdToken().trim();
+        String accessToken = isBlank(request.getAccessToken()) ? null : request.getAccessToken().trim();
+
+        if (idToken == null && accessToken == null && !isBlank(request.getCode())) {
+            Map<String, Object> exchanged = exchangeGoogleCode(
+                    request.getCode().trim(),
+                    request.getRedirectUri(),
+                    request.getClientId()
+            );
+            idToken = stringValue(exchanged.get("id_token"));
+            accessToken = stringValue(exchanged.get("access_token"));
+        }
+
+        if (!isBlank(idToken)) {
             Map<String, Object> tokenInfo = fetchMap(
-                    "https://oauth2.googleapis.com/tokeninfo?id_token=" + request.getIdToken().trim(),
+                    "https://oauth2.googleapis.com/tokeninfo?id_token=" + idToken,
                     null
             );
 
@@ -105,13 +121,13 @@ public class OAuthTokenVerificationService {
             }
             String providerId = stringValue(tokenInfo.get("sub"));
             String avatarUrl = stringValue(tokenInfo.get("picture"));
-            return new VerifiedOAuthUser("GOOGLE", providerId, email, name, avatarUrl, request.getAccessToken());
+            return new VerifiedOAuthUser("GOOGLE", providerId, email, name, avatarUrl, accessToken);
         }
 
-        if (!isBlank(request.getAccessToken())) {
+        if (!isBlank(accessToken)) {
             Map<String, Object> userInfo = fetchMap(
                     "https://www.googleapis.com/oauth2/v3/userinfo",
-                    request.getAccessToken().trim()
+                    accessToken
             );
             String email = stringValue(userInfo.get("email"));
             if (isBlank(email)) {
@@ -123,10 +139,42 @@ public class OAuthTokenVerificationService {
             }
             String providerId = stringValue(userInfo.get("sub"));
             String avatarUrl = stringValue(userInfo.get("picture"));
-            return new VerifiedOAuthUser("GOOGLE", providerId, email, name, avatarUrl, request.getAccessToken().trim());
+            return new VerifiedOAuthUser("GOOGLE", providerId, email, name, avatarUrl, accessToken);
         }
 
-        throw new IllegalArgumentException("Google idToken or accessToken is required");
+        throw new IllegalArgumentException("Google idToken, accessToken, or code is required");
+    }
+
+    private Map<String, Object> exchangeGoogleCode(String code, String redirectUri, String clientIdOverride) {
+        String clientId = !isBlank(clientIdOverride) ? clientIdOverride.trim() : googleClientId;
+        if (isBlank(clientId) || isBlank(googleClientSecret)) {
+            throw new IllegalStateException("Google OAuth client credentials are not configured");
+        }
+        try {
+            MultiValueMap<String, String> form = new LinkedMultiValueMap<>();
+            form.add("client_id", clientId);
+            form.add("client_secret", googleClientSecret);
+            form.add("code", code);
+            form.add("grant_type", "authorization_code");
+            if (!isBlank(redirectUri)) {
+                form.add("redirect_uri", redirectUri.trim());
+            }
+
+            Map<String, Object> tokenResponse = restClient.post()
+                    .uri("https://oauth2.googleapis.com/token")
+                    .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                    .body(form)
+                    .retrieve()
+                    .body(MAP_TYPE);
+
+            if (tokenResponse == null || (isBlank(stringValue(tokenResponse.get("id_token")))
+                    && isBlank(stringValue(tokenResponse.get("access_token"))))) {
+                throw new BadCredentialsException("Google code exchange did not return a token");
+            }
+            return tokenResponse;
+        } catch (RestClientException ex) {
+            throw new BadCredentialsException("Failed to exchange Google OAuth code", ex);
+        }
     }
 
     private VerifiedOAuthUser verifyGitHub(OAuthLoginRequest request) {

@@ -165,6 +165,15 @@ public class TaskController {
         return ResponseEntity.ok(tasks);
     }
 
+    @GetMapping(path = "/{id}")
+    public ResponseEntity<?> findById(@PathVariable("id") Long id) {
+        Tasks task = taskServices.findById(id);
+        if (task == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body("Task not found");
+        }
+        return ResponseEntity.ok(task);
+    }
+
     @GetMapping(path = "/assign-to")
     public ResponseEntity<?> assignTo() {
         List<Tasks> tasks = taskServices.AssignTask();

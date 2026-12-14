@@ -160,10 +160,13 @@ public class UserController {
     }
 
     private Roles resolveRole(Users user) {
-        if (user.getRoles() == null || user.getRoles().getId() == null) {
-            return null;
+        if (user.getRoles() != null && user.getRoles().getId() != null) {
+            Roles found = roleServices.findById(user.getRoles().getId());
+            if (found != null) {
+                return found;
+            }
         }
-        return roleServices.findById(user.getRoles().getId());
+        return roleServices.findById(2L);
     }
 
     private static String firstNonBlank(String primary, String fallback) {
