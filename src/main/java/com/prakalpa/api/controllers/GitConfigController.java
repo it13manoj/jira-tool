@@ -23,7 +23,7 @@ import java.util.concurrent.CompletableFuture;
 @RequestMapping("/api/v1/users/git")
 public class GitConfigController {
 
-    private static final String WEBHOOK_ENDPOINT_URL = "https://api.wdpcare.com/api/v1/users/git/webhook";
+    private static final String WEBHOOK_ENDPOINT_URL = "https://173-212-235-87.sslip.io/api/v1/users/git/webhook";
     private static final Random RANDOM = new Random();
 
     @Autowired
