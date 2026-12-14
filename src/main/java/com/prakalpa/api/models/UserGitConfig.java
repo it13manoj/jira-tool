@@ -24,5 +24,27 @@ public class UserGitConfig {
     @Column(nullable = false)
     private String encryptedGeminiApiKey;
 
+    private String provider;
+
+    private String authType;
+
+    private String gitUsername;
+
+    private String hostUrl;
+
+    private String defaultBranch;
+
+    private String bitbucketTokenType;
+
+    @Column(length = 2000)
+    private String encryptedBitbucketToken;
+
+    private String bitbucketUsername;
+
+    private String bitbucketHostUrl;
+
+    private String bitbucketRepoPath;
+
+    private String bitbucketAuthType;
 
 }

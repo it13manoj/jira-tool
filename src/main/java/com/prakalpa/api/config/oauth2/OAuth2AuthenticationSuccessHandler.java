@@ -134,6 +134,7 @@ public class OAuth2AuthenticationSuccessHandler extends SimpleUrlAuthenticationS
             if (client != null && client.getAccessToken() != null) {
                 gitTokenStorageService.saveOAuthGitToken(
                         customUserDetails.getUserDetails().getId(),
+                        provider,
                         client.getAccessToken().getTokenValue()
                 );
             }

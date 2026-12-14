@@ -55,17 +55,9 @@ public class GitConfigController {
 
             UserGitConfig entity = configOpt.get();
 
-            Map<String, Object> configMap = Map.of(
-                    "id", entity.getId(),
-                    "userId", entity.getUserId(),
-                    "repoPath", entity.getRepoPath() != null ? entity.getRepoPath() : "",
-                    "gitToken", decrypt(entity.getEncryptedGitToken()),
-                    "geminiApiKey", decrypt(entity.getEncryptedGeminiApiKey())
-            );
-
             return ResponseEntity.ok(Map.of(
                     "success", true,
-                    "config", configMap
+                    "config", gitTokenStorageService.toConfigMap(entity)
             ));
 
         } catch (Exception e) {
@@ -96,6 +88,46 @@ public class GitConfigController {
     }
 
     @PreAuthorize(RoleConstants.HAS_INTEGRATION_ACCESS)
+    @PostMapping("/save-token")
+    public ResponseEntity<Map<String, Object>> saveProviderToken(@RequestBody Map<String, String> request) {
+        try {
+            Long userId = authUserService.getLoggedInUserId();
+            if (userId == null) {
+                return ResponseEntity.status(401).body(Map.of("success", false, "error", "Unauthorized user session"));
+            }
+
+            String provider = request.getOrDefault("provider", "bitbucket");
+            String gitToken = request.get("gitToken");
+            if (gitToken == null || gitToken.isBlank()) {
+                gitToken = request.get("token");
+            }
+            if (gitToken == null || gitToken.isBlank()) {
+                return ResponseEntity.badRequest().body(Map.of("success", false, "error", "Git token is required"));
+            }
+
+            String repoPath = sanitizeRepoPath(request.get("repoPath"));
+            UserGitConfig saved = gitTokenStorageService.saveProviderToken(
+                    userId,
+                    provider,
+                    gitToken,
+                    request.get("authType"),
+                    request.get("bitbucketTokenType"),
+                    request.get("gitUsername"),
+                    request.get("hostUrl"),
+                    repoPath
+            );
+
+            return ResponseEntity.ok(Map.of(
+                    "success", true,
+                    "message", "Token saved successfully",
+                    "config", gitTokenStorageService.toConfigMap(saved)
+            ));
+        } catch (Exception e) {
+            return ResponseEntity.status(500).body(Map.of("success", false, "error", "Failed to save token: " + e.getMessage()));
+        }
+    }
+
+    @PreAuthorize(RoleConstants.HAS_INTEGRATION_ACCESS)
     @PostMapping("/save-config")
     public ResponseEntity<Map<String, Object>> saveConfig(@RequestBody Map<String, String> request) {
         try {
@@ -104,22 +136,67 @@ public class GitConfigController {
                 return ResponseEntity.status(401).body(Map.of("success", false, "error", "Unauthorized user session"));
             }
 
+            String provider = request.get("provider");
+            String normalizedProvider = (provider == null || provider.isBlank())
+                    ? "github"
+                    : provider.trim().toLowerCase();
             String repoPath = sanitizeRepoPath(request.get("repoPath"));
             String gitToken = request.get("gitToken");
             String geminiKey = request.get("geminiApiKey");
+            String authType = request.get("authType");
+            String bitbucketTokenType = request.get("bitbucketTokenType");
+            String gitUsername = request.get("gitUsername");
+            String hostUrl = request.get("hostUrl");
+            String defaultBranch = request.get("defaultBranch");
 
             UserGitConfig config = configRepository.findByUserId(userId)
                     .orElseGet(UserGitConfig::new);
 
-            boolean hasExistingGitToken = config.getEncryptedGitToken() != null && !config.getEncryptedGitToken().isBlank();
+            boolean isBitbucket = "bitbucket".equals(normalizedProvider);
+            boolean hasExistingGitToken = isBitbucket
+                    ? ((config.getEncryptedBitbucketToken() != null && !config.getEncryptedBitbucketToken().isBlank())
+                        || (config.getEncryptedGitToken() != null && !config.getEncryptedGitToken().isBlank()))
+                    : (config.getEncryptedGitToken() != null && !config.getEncryptedGitToken().isBlank());
             if (repoPath.isBlank() || ((gitToken == null || gitToken.isBlank()) && !hasExistingGitToken)) {
                 return ResponseEntity.badRequest().body(Map.of("success", false, "error", "Invalid or missing parameter values"));
             }
 
             config.setUserId(userId);
             config.setRepoPath(repoPath);
+            config.setProvider(normalizedProvider);
+            if (authType != null && !authType.isBlank()) {
+                config.setAuthType(authType.trim().toLowerCase());
+            }
+            if (gitUsername != null) {
+                config.setGitUsername(gitUsername.trim());
+            }
+            if (hostUrl != null && !hostUrl.isBlank()) {
+                config.setHostUrl(hostUrl.trim());
+            }
+            if (defaultBranch != null && !defaultBranch.isBlank()) {
+                config.setDefaultBranch(defaultBranch.trim());
+            }
             if (gitToken != null && !gitToken.isBlank()) {
-                config.setEncryptedGitToken(encrypt(gitToken));
+                String encrypted = encrypt(gitToken.trim());
+                config.setEncryptedGitToken(encrypted);
+                if (isBitbucket) {
+                    config.setEncryptedBitbucketToken(encrypted);
+                }
+            }
+            if (isBitbucket) {
+                if (bitbucketTokenType != null && !bitbucketTokenType.isBlank()) {
+                    config.setBitbucketTokenType(bitbucketTokenType.trim().toLowerCase());
+                }
+                if (gitUsername != null) {
+                    config.setBitbucketUsername(gitUsername.trim());
+                }
+                if (hostUrl != null && !hostUrl.isBlank()) {
+                    config.setBitbucketHostUrl(hostUrl.trim());
+                }
+                if (authType != null && !authType.isBlank()) {
+                    config.setBitbucketAuthType(authType.trim().toLowerCase());
+                }
+                config.setBitbucketRepoPath(repoPath);
             }
             if (geminiKey != null) {
                 config.setEncryptedGeminiApiKey(encrypt(geminiKey));
@@ -130,11 +207,14 @@ public class GitConfigController {
             configRepository.save(config);
 
             // Automatically register webhook on user's GitHub repository
-            boolean webhookCreated = registerGithubWebhook(repoPath, gitToken);
+            boolean webhookCreated = "github".equals(normalizedProvider)
+                    && registerGithubWebhook(repoPath, gitToken);
 
             return ResponseEntity.ok(Map.of(
                     "success", true,
-                    "message", "Configuration saved successfully. Webhook connection: " + (webhookCreated ? "Active" : "Manual review required")
+                    "message", "github".equals(normalizedProvider)
+                            ? "Configuration saved successfully. Webhook connection: " + (webhookCreated ? "Active" : "Manual review required")
+                            : "Configuration saved successfully."
             ));
 
         } catch (Exception e) {
