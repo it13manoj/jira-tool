@@ -162,41 +162,56 @@ public class GitConfigController {
             }
 
             config.setUserId(userId);
-            config.setRepoPath(repoPath);
-            config.setProvider(normalizedProvider);
-            if (authType != null && !authType.isBlank()) {
-                config.setAuthType(authType.trim().toLowerCase());
-            }
-            if (gitUsername != null) {
-                config.setGitUsername(gitUsername.trim());
-            }
-            if (hostUrl != null && !hostUrl.isBlank()) {
-                config.setHostUrl(hostUrl.trim());
-            }
             if (defaultBranch != null && !defaultBranch.isBlank()) {
                 config.setDefaultBranch(defaultBranch.trim());
             }
-            if (gitToken != null && !gitToken.isBlank()) {
-                String encrypted = encrypt(gitToken.trim());
-                config.setEncryptedGitToken(encrypted);
-                if (isBitbucket) {
-                    config.setEncryptedBitbucketToken(encrypted);
-                }
-            }
             if (isBitbucket) {
+                if (gitToken != null && !gitToken.isBlank()) {
+                    config.setEncryptedBitbucketToken(encrypt(gitToken.trim()));
+                }
                 if (bitbucketTokenType != null && !bitbucketTokenType.isBlank()) {
                     config.setBitbucketTokenType(bitbucketTokenType.trim().toLowerCase());
+                } else if (config.getBitbucketTokenType() == null || config.getBitbucketTokenType().isBlank()) {
+                    config.setBitbucketTokenType("bearer");
                 }
                 if (gitUsername != null) {
                     config.setBitbucketUsername(gitUsername.trim());
                 }
                 if (hostUrl != null && !hostUrl.isBlank()) {
                     config.setBitbucketHostUrl(hostUrl.trim());
+                } else if (config.getBitbucketHostUrl() == null || config.getBitbucketHostUrl().isBlank()) {
+                    config.setBitbucketHostUrl("https://bitbucket.org");
                 }
                 if (authType != null && !authType.isBlank()) {
                     config.setBitbucketAuthType(authType.trim().toLowerCase());
                 }
                 config.setBitbucketRepoPath(repoPath);
+
+                // Preserve existing GitHub/GitLab token & repoPath if already configured
+                if (config.getEncryptedGitToken() == null || config.getEncryptedGitToken().isBlank()) {
+                    if (gitToken != null && !gitToken.isBlank()) {
+                        config.setEncryptedGitToken(encrypt(gitToken.trim()));
+                    }
+                    config.setRepoPath(repoPath);
+                    if (config.getProvider() == null || config.getProvider().isBlank()) {
+                        config.setProvider("bitbucket");
+                    }
+                }
+            } else {
+                config.setRepoPath(repoPath);
+                config.setProvider(normalizedProvider);
+                if (authType != null && !authType.isBlank()) {
+                    config.setAuthType(authType.trim().toLowerCase());
+                }
+                if (gitUsername != null) {
+                    config.setGitUsername(gitUsername.trim());
+                }
+                if (hostUrl != null && !hostUrl.isBlank()) {
+                    config.setHostUrl(hostUrl.trim());
+                }
+                if (gitToken != null && !gitToken.isBlank()) {
+                    config.setEncryptedGitToken(encrypt(gitToken.trim()));
+                }
             }
             if (geminiKey != null) {
                 config.setEncryptedGeminiApiKey(encrypt(geminiKey));
