@@ -19,11 +19,9 @@ public class CustomUserDetailsService implements UserDetailsService {
 
     @Override
     public UserDetails loadUserByUsername(String username) throws UsernameNotFoundException {
-        Users user = userRepository.findByUsername(username)
+        Users user = userRepository.findFirstByUsername(username)
+                .or(() -> userRepository.findFirstByEmail(username))
                 .orElseThrow(() -> new UsernameNotFoundException("User not found: " + username));
-
-        System.out.println("Loaded DB User: " + user.getUsername());
-        System.out.println("Loaded DB Hash: " + user.getPassword());
 
         return new CustomUserDetails(user);
     }

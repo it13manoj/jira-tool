@@ -1,5 +1,6 @@
 package com.prakalpa.api.models;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.persistence.*;
@@ -19,6 +20,7 @@ import java.time.LocalDateTime;
 public class Users {
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
+    @JsonAlias("Id")
     private Long Id;
 
     @Column(name = "name")
@@ -30,6 +32,7 @@ public class Users {
     @ManyToOne(fetch = FetchType.EAGER)
     @JoinColumn(name = "role_id", nullable = false)
     @JsonProperty("role")
+    @JsonAlias("roles")
     private Roles roles = new Roles(2L);
 
     @Column(nullable = false)

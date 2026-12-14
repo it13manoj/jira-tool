@@ -32,14 +32,26 @@ public class UserServices implements UserInfo {
         userRepository.save(users);
     }
 
+    public Users saveUser(Users users) {
+        return userRepository.save(users);
+    }
+
     @Override
     public Users getUsers(String name) {
-        Users users = null;
-        Optional<Users> users1 = userRepository.findByUsername(name);
-        if(users1.isPresent()){
-            users = users1.get();
+        if (name == null || name.isBlank()) {
+            return null;
         }
-        return users;
+        return userRepository.findFirstByUsername(name)
+                .or(() -> userRepository.findFirstByEmail(name))
+                .orElse(null);
+    }
+
+    public boolean existsByUsername(String username) {
+        return username != null && Boolean.TRUE.equals(userRepository.existsByUsername(username));
+    }
+
+    public boolean existsByEmail(String email) {
+        return email != null && Boolean.TRUE.equals(userRepository.existsByEmail(email));
     }
 
     @Override

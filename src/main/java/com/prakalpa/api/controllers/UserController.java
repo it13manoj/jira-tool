@@ -2,6 +2,7 @@ package com.prakalpa.api.controllers;
 
 import com.prakalpa.api.config.CustomUserDetails;
 import com.prakalpa.api.config.JwtTokenProvider;
+import com.prakalpa.api.config.RoleConstants;
 import com.prakalpa.api.dto.AuthResponse;
 import com.prakalpa.api.dto.LoginRequest;
 import com.prakalpa.api.models.Roles;
@@ -11,6 +12,7 @@ import com.prakalpa.api.services.UserServices;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
@@ -21,9 +23,8 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.web.bind.annotation.*;
 
-
-import java.nio.file.attribute.UserPrincipal;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 
@@ -49,45 +50,32 @@ public class UserController {
     private RoleServices roleServices;
 
     @GetMapping("/users/profile")
-    public Users getCurrentUserProfile(@AuthenticationPrincipal CustomUserDetails userDetails) {
-        return userDetails.getUserDetails();
+    public ResponseEntity<?> getCurrentUserProfile(@AuthenticationPrincipal CustomUserDetails userDetails) {
+        if (userDetails == null || userDetails.getUserDetails() == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body(Map.of("message", "Unauthorized"));
+        }
+        return ResponseEntity.ok(userDetails.getUserDetails());
     }
 
     @PostMapping("/auth/register")
     public ResponseEntity<?> registerUser(@RequestBody Users user) {
-        Roles roles = resolveRole(user);
-        if (roles == null) {
-            return ResponseEntity.badRequest().body("Error: Role not found");
-        }
-        String username = firstNonBlank(user.getUsername(), user.getEmail());
-        if (username == null) {
-            return ResponseEntity.badRequest().body("Error: Username or email is required");
-        }
-        if (userServices.getUsers(username) != null) {
-            return ResponseEntity.badRequest().body("Error: Username is already taken");
-        }
-        if (user.getPassword() == null || user.getPassword().isBlank()) {
-            return ResponseEntity.badRequest().body("Error: Password is required");
-        }
-        user.setUsername(username);
-        user.setEmail(firstNonBlank(user.getEmail(), username));
-        user.setRoles(roles);
-        if (user.getAuthProvider() == null || user.getAuthProvider().isBlank()) {
-            user.setAuthProvider("LOCAL");
-        }
-        user.setPassword(passwordEncoder.encode(user.getPassword()));
-        userServices.create(user);
-        return ResponseEntity.ok("Registered successfully!");
+        return createUserAccount(user, true, false);
     }
-
 
     @PostMapping("/auth/login")
     public ResponseEntity<?> authenticateUser(@RequestBody LoginRequest loginRequest) {
+        if (loginRequest == null
+                || loginRequest.getUsername() == null || loginRequest.getUsername().isBlank()
+                || loginRequest.getPassword() == null || loginRequest.getPassword().isBlank()) {
+            return ResponseEntity.badRequest()
+                    .body(Map.of("message", "Username and password are required"));
+        }
         try {
             // 1. Authenticate username and password
             Authentication authentication = authenticationManager.authenticate(
                     new UsernamePasswordAuthenticationToken(
-                            loginRequest.getUsername(),
+                            loginRequest.getUsername().trim(),
                             loginRequest.getPassword()
                     )
             );
@@ -118,55 +106,114 @@ public class UserController {
 
         } catch (AuthenticationException e) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
-                    .body("Invalid username or password");
+                    .body(Map.of("message", "Invalid username or password"));
         }
     }
 
     @GetMapping(path = {"/admin/users", "/users"})
-    public List<Users> findAll(){
+    public List<Users> findAll() {
         return userServices.getUserList();
     }
 
-    @GetMapping("/users/me") // Recommended endpoint for current logged-in user
-    public ResponseEntity<Users> getLoggedInUser(Authentication authentication) {
-        String currentUsername = authentication.getName();
-        Users user = userServices.getUsers(currentUsername);
+    @GetMapping("/users/me")
+    public ResponseEntity<?> getLoggedInUser(Authentication authentication) {
+        if (authentication == null || !authentication.isAuthenticated()) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body(Map.of("message", "Unauthorized"));
+        }
+        Users user = null;
+        if (authentication.getPrincipal() instanceof CustomUserDetails customUserDetails
+                && customUserDetails.getUserDetails() != null) {
+            Long id = customUserDetails.getUserDetails().getId();
+            user = id != null
+                    ? userServices.findOne(id).orElse(customUserDetails.getUserDetails())
+                    : customUserDetails.getUserDetails();
+        } else {
+            user = userServices.getUsers(authentication.getName());
+        }
+        if (user == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                    .body(Map.of("message", "User not found"));
+        }
         return ResponseEntity.ok(user);
     }
 
+    @PreAuthorize(RoleConstants.HAS_MANAGEMENT_ACCESS)
     @PostMapping(path = "/users/create")
     public ResponseEntity<?> createUsers(@RequestBody Users users) {
-        Roles roles = resolveRole(users);
+        return createUserAccount(users, false, true);
+    }
+
+    private ResponseEntity<?> createUserAccount(Users user, boolean requirePassword, boolean returnEntity) {
+        if (user == null) {
+            return ResponseEntity.badRequest().body(Map.of("message", "User payload is required"));
+        }
+        Roles roles = resolveRole(user);
         if (roles == null) {
-            return ResponseEntity.badRequest().body("Error: Role not found");
+            return ResponseEntity.badRequest().body(Map.of("message", "Error: Role not found"));
         }
-        String username = firstNonBlank(users.getUsername(), users.getEmail());
+        String username = firstNonBlank(user.getUsername(), user.getEmail());
         if (username == null) {
-            return ResponseEntity.badRequest().body("Error: Username or email is required");
+            return ResponseEntity.badRequest().body(Map.of("message", "Error: Username or email is required"));
         }
-        if (userServices.getUsers(username) != null) {
-            return ResponseEntity.badRequest().body("Error: Username is already taken");
+        String email = firstNonBlank(user.getEmail(), username);
+        if (userServices.existsByUsername(username)) {
+            return ResponseEntity.badRequest().body(Map.of("message", "Error: Username is already taken"));
         }
-        String rawPassword = firstNonBlank(users.getPassword(), username);
-        users.setUsername(username);
-        users.setEmail(firstNonBlank(users.getEmail(), username));
-        users.setRoles(roles);
-        if (users.getAuthProvider() == null || users.getAuthProvider().isBlank()) {
-            users.setAuthProvider("LOCAL");
+        if (email != null && userServices.existsByEmail(email)) {
+            return ResponseEntity.badRequest().body(Map.of("message", "Error: Email is already taken"));
         }
-        users.setPassword(passwordEncoder.encode(rawPassword));
-        userServices.create(users);
-        return ResponseEntity.ok("Registered successfully!");
+        if (requirePassword && (user.getPassword() == null || user.getPassword().isBlank())) {
+            return ResponseEntity.badRequest().body(Map.of("message", "Error: Password is required"));
+        }
+
+        String rawPassword = firstNonBlank(user.getPassword(), username);
+        user.setUsername(username);
+        user.setEmail(email);
+        user.setFirstName(truncate(user.getFirstName(), 50));
+        user.setLastName(truncate(user.getLastName(), 50));
+        user.setRoles(roles);
+        if (user.getAuthProvider() == null || user.getAuthProvider().isBlank()) {
+            user.setAuthProvider("LOCAL");
+        }
+        user.setPassword(passwordEncoder.encode(rawPassword));
+        Users saved = userServices.saveUser(user);
+
+        if (returnEntity) {
+            return ResponseEntity.status(HttpStatus.CREATED).body(saved);
+        }
+        return ResponseEntity.ok(Map.of(
+                "message", "Registered successfully!",
+                "userId", saved.getId()
+        ));
     }
 
     private Roles resolveRole(Users user) {
-        if (user.getRoles() != null && user.getRoles().getId() != null) {
-            Roles found = roleServices.findById(user.getRoles().getId());
-            if (found != null) {
-                return found;
+        Roles requested = user.getRoles();
+        if (requested != null) {
+            if (requested.getId() != null) {
+                Roles byId = roleServices.findById(requested.getId());
+                if (byId != null) {
+                    return byId;
+                }
+                if (requested.getId() != 2L) {
+                    return null;
+                }
+            }
+            if (requested.getRoleName() != null && !requested.getRoleName().isBlank()) {
+                return roleServices.findByRoleName(requested.getRoleName());
             }
         }
-        return roleServices.findById(2L);
+        Roles defaultRole = roleServices.findByRoleName("ROLE_USERS");
+        return defaultRole != null ? defaultRole : roleServices.findById(2L);
+    }
+
+    private static String truncate(String value, int maxLength) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.length() > maxLength ? trimmed.substring(0, maxLength) : trimmed;
     }
 
     private static String firstNonBlank(String primary, String fallback) {

@@ -36,7 +36,8 @@ public class AuthUserService {
 
         // 2. Fallback: If Principal is a plain username string from JWT claims
         if (principal instanceof String username) {
-            return userRepository.findByUsername(username)
+            return userRepository.findFirstByUsername(username)
+                    .or(() -> userRepository.findFirstByEmail(username))
                     .map(Users::getId)
                     .orElseThrow(() -> new RuntimeException("User not found: " + username));
         }
