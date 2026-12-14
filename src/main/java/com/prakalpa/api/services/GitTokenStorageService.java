@@ -90,7 +90,7 @@ public class GitTokenStorageService {
                 config.setEncryptedGitToken(encrypt(gitToken.trim()));
             }
             if (isBlank(config.getProvider())) {
-                config.setProvider("bitbucket");
+                config.setProvider(isBlank(config.getRepoPath()) ? "bitbucket" : "github");
             }
         } else {
             if (!isBlank(gitToken)) {
