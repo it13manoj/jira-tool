@@ -18,7 +18,7 @@ public class RoleController {
         roleServices.Create(roles);
     }
 
-    @GetMapping(path = "/admin/role")
+    @GetMapping(path = {"/admin/role", "/roles"})
     public List<Roles> getRole(){
         return roleServices.roles();
     }

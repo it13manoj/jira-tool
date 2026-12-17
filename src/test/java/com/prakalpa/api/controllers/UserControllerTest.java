@@ -148,4 +148,29 @@ class UserControllerTest {
         assertEquals(HttpStatus.UNAUTHORIZED, badResp.getStatusCode());
         assertEquals(Map.of("message", "Invalid username or password"), badResp.getBody());
     }
+
+    @Test
+    void updateUserRoleReplacesOldRoleWithNewRole() {
+        Roles oldRole = new Roles(2L);
+        oldRole.setRoleName("ROLE_USERS");
+
+        Roles newRole = new Roles(1L);
+        newRole.setRoleName("ROLE_ADMIN");
+
+        Users target = new Users();
+        target.setId(9L);
+        target.setUsername("wdpcare@gmail.com");
+        target.setRoles(oldRole);
+
+        when(userServices.findOne(9L)).thenReturn(Optional.of(target));
+        when(roleServices.findById(1L)).thenReturn(newRole);
+        when(userServices.saveUser(any(Users.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        ResponseEntity<?> response = userController.updateUserRole(9L, Map.of("roleId", 1, "roleName", "ROLE_ADMIN"));
+        assertEquals(HttpStatus.OK, response.getStatusCode());
+        assertInstanceOf(Users.class, response.getBody());
+        Users updated = (Users) response.getBody();
+        assertEquals(newRole, updated.getRoles());
+        assertEquals("ROLE_ADMIN", updated.getRoles().getRoleName());
+    }
 }

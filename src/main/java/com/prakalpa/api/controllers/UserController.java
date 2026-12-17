@@ -144,6 +144,72 @@ public class UserController {
         return createUserAccount(users, false, true);
     }
 
+    @PreAuthorize(RoleConstants.HAS_MANAGEMENT_ACCESS)
+    @RequestMapping(
+            path = {"/admin/users/{id}/role", "/users/{id}/role"},
+            method = {RequestMethod.PUT, RequestMethod.PATCH}
+    )
+    public ResponseEntity<?> updateUserRole(
+            @PathVariable("id") Long userId,
+            @RequestBody Map<String, Object> body) {
+        if (userId == null) {
+            return ResponseEntity.badRequest().body(Map.of("message", "User ID is required"));
+        }
+        Users existingUser = userServices.findOne(userId).orElse(null);
+        if (existingUser == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                    .body(Map.of("message", "User not found"));
+        }
+        if (body == null || body.isEmpty()) {
+            return ResponseEntity.badRequest().body(Map.of("message", "Role selection is required"));
+        }
+
+        Roles resolved = resolveRequestedRoleFromMap(body);
+        if (resolved == null) {
+            return ResponseEntity.badRequest().body(Map.of("message", "Error: Role not found"));
+        }
+
+        existingUser.setRoles(resolved);
+        Users updated = userServices.saveUser(existingUser);
+        return ResponseEntity.ok(updated);
+    }
+
+    private Roles resolveRequestedRoleFromMap(Map<String, Object> body) {
+        Object nestedRole = body.get("role");
+        if (nestedRole instanceof Map<?, ?> roleMap) {
+            Roles fromNested = lookupRoleFromFields(roleMap.get("id") != null ? roleMap.get("id") : roleMap.get("Id"),
+                    roleMap.get("roleName"));
+            if (fromNested != null) {
+                return fromNested;
+            }
+        }
+        Object directId = body.get("roleId") != null ? body.get("roleId")
+                : (body.get("id") != null ? body.get("id") : body.get("Id"));
+        Object directName = body.get("roleName") != null ? body.get("roleName") : body.get("role");
+        return lookupRoleFromFields(directId, directName);
+    }
+
+    private Roles lookupRoleFromFields(Object rawId, Object rawName) {
+        if (rawId != null && !String.valueOf(rawId).isBlank()) {
+            try {
+                Long roleId = Long.parseLong(String.valueOf(rawId).trim());
+                Roles found = roleServices.findById(roleId);
+                if (found != null) {
+                    return found;
+                }
+            } catch (NumberFormatException ignored) {
+                // Fall back to roleName lookup
+            }
+        }
+        if (rawName != null && !(rawName instanceof Map<?, ?>)) {
+            String roleName = String.valueOf(rawName).trim();
+            if (!roleName.isBlank()) {
+                return roleServices.findByRoleName(roleName);
+            }
+        }
+        return null;
+    }
+
     private ResponseEntity<?> createUserAccount(Users user, boolean requirePassword, boolean returnEntity) {
         if (user == null) {
             return ResponseEntity.badRequest().body(Map.of("message", "User payload is required"));
