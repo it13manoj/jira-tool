@@ -9,6 +9,7 @@ import com.prakalpa.api.services.GitTokenStorageService;
 import com.prakalpa.api.services.OAuthTokenVerificationService;
 import com.prakalpa.api.services.UserServices;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.authentication.BadCredentialsException;
@@ -25,6 +26,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.util.UriComponentsBuilder;
 
 import java.io.IOException;
+import java.net.URI;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -43,6 +45,21 @@ public class OAuthAuthorizeController {
     private final JwtTokenProvider tokenProvider;
     private final GitTokenStorageService gitTokenStorageService;
 
+    @Value("${spring.security.oauth2.client.registration.google.client-id:}")
+    private String googleClientId;
+
+    @Value("${spring.security.oauth2.client.registration.github.client-id:}")
+    private String githubClientId;
+
+    @Value("${spring.security.oauth2.client.registration.gitlab.client-id:}")
+    private String gitlabClientId;
+
+    @Value("${spring.security.oauth2.client.registration.bitbucket.client-id:}")
+    private String bitbucketClientId;
+
+    @Value("#{'${app.oauth2.allowed-redirect-uris}'.split(',')}")
+    private List<String> allowedRedirectUris;
+
     public OAuthAuthorizeController(
             OAuthTokenVerificationService tokenVerificationService,
             UserServices userServices,
@@ -52,6 +69,16 @@ public class OAuthAuthorizeController {
         this.userServices = userServices;
         this.tokenProvider = tokenProvider;
         this.gitTokenStorageService = gitTokenStorageService;
+    }
+
+    @GetMapping("/clients")
+    public ResponseEntity<Map<String, String>> getConfiguredOAuthClients() {
+        Map<String, String> clients = new HashMap<>();
+        putIfConfigured(clients, "google", googleClientId);
+        putIfConfigured(clients, "github", githubClientId);
+        putIfConfigured(clients, "gitlab", gitlabClientId);
+        putIfConfigured(clients, "bitbucket", bitbucketClientId);
+        return ResponseEntity.ok(clients);
     }
 
     @GetMapping("/authorize")
@@ -64,6 +91,23 @@ public class OAuthAuthorizeController {
             return;
         }
 
+        if ("google".equals(normalized)
+                && isConfigured(googleClientId)
+                && isAuthorizedRedirectUri(redirectUri)) {
+            String googleAuthUrl = UriComponentsBuilder
+                    .fromUriString("https://accounts.google.com/o/oauth2/v2/auth")
+                    .queryParam("client_id", googleClientId.trim())
+                    .queryParam("redirect_uri", redirectUri.trim())
+                    .queryParam("response_type", "code")
+                    .queryParam("scope", "openid email profile")
+                    .queryParam("access_type", "offline")
+                    .queryParam("prompt", "select_account")
+                    .build()
+                    .toUriString();
+            response.sendRedirect(googleAuthUrl);
+            return;
+        }
+
         UriComponentsBuilder builder = UriComponentsBuilder
                 .fromPath("/api/v1/auth/oauth/authorization/" + normalized);
 
@@ -72,6 +116,37 @@ public class OAuthAuthorizeController {
         }
 
         response.sendRedirect(builder.build().toUriString());
+    }
+
+    private static void putIfConfigured(Map<String, String> map, String key, String value) {
+        if (isConfigured(value)) {
+            map.put(key, value.trim());
+        }
+    }
+
+    private static boolean isConfigured(String value) {
+        return value != null && !value.isBlank() && !"not-configured".equalsIgnoreCase(value.trim());
+    }
+
+    private boolean isAuthorizedRedirectUri(String uri) {
+        if (uri == null || uri.isBlank() || allowedRedirectUris == null) {
+            return false;
+        }
+        try {
+            URI requested = URI.create(uri.trim());
+            if (!requested.isAbsolute() || requested.getHost() == null) {
+                return false;
+            }
+            return allowedRedirectUris.stream().anyMatch(allowed -> {
+                if (allowed == null || allowed.isBlank()) return false;
+                URI allowedUri = URI.create(allowed.trim());
+                return allowedUri.getScheme().equalsIgnoreCase(requested.getScheme())
+                        && allowedUri.getHost().equalsIgnoreCase(requested.getHost())
+                        && allowedUri.getPort() == requested.getPort();
+            });
+        } catch (IllegalArgumentException ex) {
+            return false;
+        }
     }
 
     @PostMapping({"/login", "/callback"})
