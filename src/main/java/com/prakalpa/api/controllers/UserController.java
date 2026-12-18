@@ -3,7 +3,6 @@ package com.prakalpa.api.controllers;
 import com.prakalpa.api.config.CustomUserDetails;
 import com.prakalpa.api.config.JwtTokenProvider;
 import com.prakalpa.api.config.RoleConstants;
-import com.prakalpa.api.dto.AuthResponse;
 import com.prakalpa.api.dto.LoginRequest;
 import com.prakalpa.api.models.Roles;
 import com.prakalpa.api.models.Users;
@@ -14,18 +13,13 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.authentication.AuthenticationManager;
-import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
-import org.springframework.security.core.AuthenticationException;
-import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
-import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Collectors;
 
 
 @RestController
@@ -217,7 +211,8 @@ public class UserController {
     private Roles resolveRole(Users user) {
         Roles requested = user.getRoles();
         if (requested != null) {
-            if (requested.getId() != null) {
+            boolean hasRoleName = requested.getRoleName() != null && !requested.getRoleName().isBlank();
+            if (requested.getId() != null && (!hasRoleName || requested.getId() != 2L)) {
                 Roles byId = roleServices.findById(requested.getId());
                 if (byId != null) {
                     return byId;
@@ -226,7 +221,7 @@ public class UserController {
                     return null;
                 }
             }
-            if (requested.getRoleName() != null && !requested.getRoleName().isBlank()) {
+            if (hasRoleName) {
                 return roleServices.findByRoleName(requested.getRoleName());
             }
         }

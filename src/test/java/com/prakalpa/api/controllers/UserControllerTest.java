@@ -169,4 +169,27 @@ class UserControllerTest {
         assertEquals(newRole, updated.getRoles());
         assertEquals("ROLE_ADMIN", updated.getRoles().getRoleName());
     }
+
+    @Test
+    void createUsersResolvesRoleNameEvenWhenDefaultIdPresent() {
+        Roles teamLeadRole = new Roles(5L);
+        teamLeadRole.setRoleName("ROLE_TEAMLEAD");
+
+        Users requestUser = new Users();
+        requestUser.setUsername("lead@example.com");
+        requestUser.setEmail("lead@example.com");
+        requestUser.getRoles().setRoleName("ROLE_TEAMLEAD");
+
+        when(roleServices.findByRoleName("ROLE_TEAMLEAD")).thenReturn(teamLeadRole);
+        when(userServices.existsByUsername("lead@example.com")).thenReturn(false);
+        when(userServices.existsByEmail("lead@example.com")).thenReturn(false);
+        when(passwordEncoder.encode(any())).thenReturn("encoded");
+        when(userServices.saveUser(any(Users.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        ResponseEntity<?> response = userController.createUsers(requestUser);
+        assertEquals(HttpStatus.CREATED, response.getStatusCode());
+        assertInstanceOf(Users.class, response.getBody());
+        Users created = (Users) response.getBody();
+        assertEquals(teamLeadRole, created.getRoles());
+    }
 }
