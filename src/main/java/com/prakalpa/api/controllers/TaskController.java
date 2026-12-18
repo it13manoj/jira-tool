@@ -9,6 +9,8 @@ import com.prakalpa.api.models.Stages;
 import com.prakalpa.api.models.Tasks;
 import com.prakalpa.api.models.Users;
 import com.prakalpa.api.services.AuthUserService;
+import com.prakalpa.api.services.ProjectsServices;
+import com.prakalpa.api.services.StageServices;
 import com.prakalpa.api.services.TaskServices;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
@@ -31,11 +33,21 @@ public class TaskController {
     @Autowired
     private AuthUserService authUserService;
 
+    @Autowired
+    private ProjectsServices projectsServices;
+
+    @Autowired
+    private StageServices stageServices;
+
     @PreAuthorize(RoleConstants.HAS_MANAGEMENT_ACCESS)
     @PostMapping(path = "/create")
-    public ResponseEntity<?> create(@RequestBody Map<String, Object> payload) {
+    public ResponseEntity<?> create(@RequestBody Map<String, Object> payload, Authentication authentication) {
         Tasks tasks = new Tasks();
-        tasks.setSummary(stringVal(payload, "summary", "Summary"));
+        String summary = stringVal(payload, "summary", "Summary");
+        if (summary == null || summary.isBlank()) {
+            return ResponseEntity.badRequest().body(Map.of("message", "Task summary is required"));
+        }
+        tasks.setSummary(summary.trim());
         tasks.setDescription(stringVal(payload, "description"));
         tasks.setEnvironment(stringVal(payload, "environment"));
         tasks.setComponents(stringVal(payload, "components"));
@@ -55,9 +67,17 @@ public class TaskController {
             projectId = extractId(payload.get("projectId"));
         }
         if (projectId != null) {
-            Projects p = new Projects();
-            p.setId(projectId);
-            tasks.setProjects(p);
+            Projects targetProject = projectsServices.findOne(projectId).orElse(null);
+            if (targetProject == null) {
+                return ResponseEntity.badRequest().body(Map.of("message", "Project not found"));
+            }
+            if (!taskServices.canLeadManageProject(targetProject, authentication)) {
+                return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                        .body(Map.of("message", "You can only create tasks for projects assigned to you as Team Lead"));
+            }
+            tasks.setProjects(targetProject);
+        } else if (!RoleConstants.hasAnyRole(authentication, RoleConstants.MANAGER_ROLES)) {
+            return ResponseEntity.badRequest().body(Map.of("message", "Project selection is required"));
         }
 
         Long assignToId = extractId(payload.get("assignTo"));
@@ -109,8 +129,8 @@ public class TaskController {
             tasks.setPermissions(perm);
         }
 
-        taskServices.create(tasks);
-        return ResponseEntity.ok("Tasks successfully!");
+        Tasks saved = taskServices.create(tasks);
+        return ResponseEntity.status(HttpStatus.CREATED).body(saved);
     }
 
     private static String stringVal(Map<String, Object> map, String... keys) {
@@ -160,45 +180,113 @@ public class TaskController {
     }
 
     @GetMapping(path = "/find")
-    public ResponseEntity<?> find() {
-        List<Tasks> tasks = taskServices.findAll();
+    public ResponseEntity<?> find(Authentication authentication) {
+        List<Tasks> tasks = taskServices.findVisibleTasks(authentication);
         return ResponseEntity.ok(tasks);
     }
 
     @GetMapping(path = "/{id}")
-    public ResponseEntity<?> findById(@PathVariable("id") Long id) {
+    public ResponseEntity<?> findById(@PathVariable("id") Long id, Authentication authentication) {
         Tasks task = taskServices.findById(id);
         if (task == null) {
-            return ResponseEntity.status(HttpStatus.NOT_FOUND).body("Task not found");
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("message", "Task not found"));
+        }
+        if (!taskServices.canAccessTask(task, authentication)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(Map.of("message", "You only have access to tasks assigned to you"));
         }
         return ResponseEntity.ok(task);
     }
 
     @GetMapping(path = "/assign-to")
-    public ResponseEntity<?> assignTo() {
-        List<Tasks> tasks = taskServices.AssignTask();
+    public ResponseEntity<?> assignTo(Authentication authentication) {
+        List<Tasks> tasks = taskServices.findVisibleTasks(authentication);
         return ResponseEntity.ok(tasks);
+    }
+
+    @PreAuthorize(RoleConstants.HAS_MANAGEMENT_ACCESS)
+    @PatchMapping(path = "/{id}/assign")
+    public ResponseEntity<?> assignTaskToDeveloper(
+            @PathVariable("id") Long id,
+            @RequestBody Map<String, Object> body,
+            Authentication authentication) {
+        Tasks task = taskServices.findById(id);
+        if (task == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("message", "Task not found"));
+        }
+        if (!taskServices.canLeadManageProject(task.getProjects(), authentication)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(Map.of("message", "You can only assign tasks in your own projects"));
+        }
+        Long developerId = extractId(body.get("assignTo"));
+        if (developerId == null) {
+            developerId = extractId(body.get("assignToId"));
+        }
+        if (developerId == null) {
+            developerId = extractId(body.get("userId"));
+        }
+        if (developerId == null) {
+            return ResponseEntity.badRequest().body(Map.of("message", "Developer user ID is required"));
+        }
+        Tasks updated = taskServices.assignDeveloper(id, developerId);
+        return ResponseEntity.ok(updated);
+    }
+
+    @PreAuthorize(RoleConstants.HAS_MANAGEMENT_ACCESS)
+    @DeleteMapping(path = "/delete/{id}")
+    public ResponseEntity<?> deleteTask(@PathVariable("id") Long id, Authentication authentication) {
+        Tasks task = taskServices.findById(id);
+        if (task == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("message", "Task not found"));
+        }
+        if (!taskServices.canLeadManageProject(task.getProjects(), authentication)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(Map.of("message", "You can only delete tasks in your own projects"));
+        }
+        taskServices.deleteTask(id);
+        return ResponseEntity.ok(Map.of("message", "Task deleted successfully"));
     }
 
     @PatchMapping(path = "/change-stage/{id}")
     public ResponseEntity<?> changeStage(
-            @RequestBody Stages stage,
+            @RequestBody Map<String, Object> body,
             @PathVariable("id") Long id,
             Authentication authentication) {
         Tasks task = taskServices.findById(id);
         if (task == null) {
-            return ResponseEntity.status(HttpStatus.NOT_FOUND).body("Task not found");
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("message", "Task not found"));
         }
-        if (!RoleConstants.hasAnyRole(authentication, RoleConstants.MANAGEMENT_ROLES)) {
-            Users loggedInUser = authUserService.getLoggedInUser();
-            if (loggedInUser == null
-                    || task.getAssignTo() == null
-                    || !task.getAssignTo().getId().equals(loggedInUser.getId())) {
-                return ResponseEntity.status(HttpStatus.FORBIDDEN)
-                        .body("You can only move tickets assigned to you");
+        if (!taskServices.canAccessTask(task, authentication)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(Map.of("message", "You can only update status for tickets assigned to you"));
+        }
+
+        Long stageId = extractId(body.get("id"));
+        if (stageId == null) {
+            stageId = extractId(body.get("Id"));
+        }
+        if (stageId == null) {
+            stageId = extractId(body.get("stageId"));
+        }
+        if (stageId == null) {
+            stageId = extractId(body.get("stages"));
+        }
+        String stageName = stringVal(body, "stagesName", "stageName", "status");
+
+        Stages stage = new Stages();
+        if (stageId != null) {
+            stage.setId(stageId);
+        } else if (stageName != null && !stageName.isBlank()) {
+            Stages matched = stageServices.findByName(stageName).orElse(null);
+            if (matched == null) {
+                return ResponseEntity.badRequest().body(Map.of("message", "Status not found: " + stageName));
             }
+            stage.setId(matched.getId());
+        } else {
+            return ResponseEntity.badRequest().body(Map.of("message", "Target status ID or name is required"));
         }
-        taskServices.changeState(stage, id);
-        return ResponseEntity.ok("Successfully Updated Stage!");
+
+        Tasks updated = taskServices.changeState(stage, id);
+        return ResponseEntity.ok(updated);
     }
 }

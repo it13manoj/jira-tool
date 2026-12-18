@@ -133,20 +133,16 @@ class UserControllerTest {
     }
 
     @Test
-    void loginRejectsBlankAndInvalidCredentialsWithJsonMessage() {
-        LoginRequest blank = new LoginRequest();
-        ResponseEntity<?> blankResp = userController.authenticateUser(blank);
-        assertEquals(HttpStatus.BAD_REQUEST, blankResp.getStatusCode());
+    void manualLoginAndRegisterAreDisabledInFavorOfOAuth() {
+        LoginRequest req = new LoginRequest();
+        req.setUsername("alok@gmail.com");
+        req.setPassword("secret");
 
-        LoginRequest bad = new LoginRequest();
-        bad.setUsername("alok@gmail.com");
-        bad.setPassword("wrong");
-        when(authenticationManager.authenticate(any()))
-                .thenThrow(new BadCredentialsException("Bad credentials"));
+        ResponseEntity<?> loginResp = userController.authenticateUser(req);
+        ResponseEntity<?> registerResp = userController.registerUser(new Users());
 
-        ResponseEntity<?> badResp = userController.authenticateUser(bad);
-        assertEquals(HttpStatus.UNAUTHORIZED, badResp.getStatusCode());
-        assertEquals(Map.of("message", "Invalid username or password"), badResp.getBody());
+        assertEquals(HttpStatus.FORBIDDEN, loginResp.getStatusCode());
+        assertEquals(HttpStatus.FORBIDDEN, registerResp.getStatusCode());
     }
 
     @Test

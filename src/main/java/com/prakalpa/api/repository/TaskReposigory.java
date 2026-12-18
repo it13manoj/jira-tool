@@ -14,4 +14,10 @@ public interface TaskReposigory extends JpaRepository<Tasks, Long> {
     Optional<Tasks> findById(Long aLong);
 
     List<Tasks> findByCreatedByOrAssignTo(Users createdBy, Users assignTo);
+
+    List<Tasks> findByAssignTo(Users assignTo);
+
+    List<Tasks> findByProjects_Leads(Users leads);
+
+    List<Tasks> findByProjects_Id(Long projectId);
 }

@@ -1,5 +1,6 @@
 package com.prakalpa.api.models;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
 import jakarta.persistence.*;
 import lombok.Data;
 import lombok.Getter;
@@ -18,9 +19,10 @@ import java.time.LocalDateTime;
 public class Images {
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
+    @JsonAlias("Id")
     private Long Id;
 
-    @Column(name = "images_url")
+    @Column(name = "images_url", columnDefinition = "LONGTEXT")
     private String imageUrl;
 
     @ManyToOne(fetch = FetchType.EAGER)

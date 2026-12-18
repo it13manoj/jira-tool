@@ -1,10 +1,14 @@
 package com.prakalpa.api.services;
 
+import com.prakalpa.api.config.RoleConstants;
 import com.prakalpa.api.interfacedto.TasksInfo;
 import com.prakalpa.api.models.*;
 import com.prakalpa.api.repository.AssignRepository;
+import com.prakalpa.api.repository.CommentsRepository;
+import com.prakalpa.api.repository.ImagesRepository;
 import com.prakalpa.api.repository.TaskReposigory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -40,6 +44,12 @@ public class TaskServices implements TasksInfo {
     @Autowired
     private AssignRepository assignRepository;
 
+    @Autowired
+    private CommentsRepository commentsRepository;
+
+    @Autowired
+    private ImagesRepository imagesRepository;
+
     @Override
     @Transactional
     public Tasks create(Tasks tasks) {
@@ -47,7 +57,9 @@ public class TaskServices implements TasksInfo {
             stageServices.findOne(tasks.getStages().getId()).ifPresent(tasks::setStages);
         }
         if (tasks.getStages() == null || tasks.getStages().getId() == null) {
-            stageServices.findAll().stream().findFirst().ifPresent(tasks::setStages);
+            stageServices.getStages().stream().findFirst()
+                    .or(() -> stageServices.findAll().stream().findFirst())
+                    .ifPresent(tasks::setStages);
         }
         if (tasks.getPriority() != null && tasks.getPriority().getId() != null) {
             priorityServices.findOne(tasks.getPriority().getId()).ifPresent(tasks::setPriority);
@@ -73,12 +85,86 @@ public class TaskServices implements TasksInfo {
         }
         tasks.setCreatedBy(loggedInUser);
 
-        return taskReposigory.save(tasks); // Return the saved Tasks object
+        return taskReposigory.save(tasks);
     }
 
     @Override
     public List<Tasks> findAll() {
         return taskReposigory.findAll();
+    }
+
+    public List<Tasks> findVisibleTasks(Authentication authentication) {
+        if (RoleConstants.hasAnyRole(authentication, RoleConstants.MANAGER_ROLES)) {
+            return taskReposigory.findAll();
+        }
+        Users loggedInUser = authUserService.getLoggedInUser();
+        Map<Long, Tasks> uniqueTasks = new LinkedHashMap<>();
+
+        if (RoleConstants.hasAnyRole(authentication, RoleConstants.LEAD_ROLES)) {
+            for (Tasks t : taskReposigory.findByProjects_Leads(loggedInUser)) {
+                if (t != null && t.getId() != null) {
+                    uniqueTasks.put(t.getId(), t);
+                }
+            }
+            for (Tasks t : taskReposigory.findByCreatedByOrAssignTo(loggedInUser, loggedInUser)) {
+                if (t != null && t.getId() != null) {
+                    uniqueTasks.putIfAbsent(t.getId(), t);
+                }
+            }
+        } else {
+            // Developers only see tasks assigned to them
+            for (Tasks t : taskReposigory.findByAssignTo(loggedInUser)) {
+                if (t != null && t.getId() != null) {
+                    uniqueTasks.put(t.getId(), t);
+                }
+            }
+        }
+
+        for (Assigns assign : assignRepository.findByAssignTo(loggedInUser)) {
+            Tasks t = assign.getTasks();
+            if (t != null && t.getId() != null) {
+                uniqueTasks.putIfAbsent(t.getId(), t);
+            }
+        }
+        return new ArrayList<>(uniqueTasks.values());
+    }
+
+    public boolean canAccessTask(Tasks task, Authentication authentication) {
+        if (task == null) {
+            return false;
+        }
+        if (RoleConstants.hasAnyRole(authentication, RoleConstants.MANAGER_ROLES)) {
+            return true;
+        }
+        Users loggedInUser = authUserService.getLoggedInUser();
+        if (loggedInUser == null || loggedInUser.getId() == null) {
+            return false;
+        }
+        if (task.getAssignTo() != null && loggedInUser.getId().equals(task.getAssignTo().getId())) {
+            return true;
+        }
+        if (RoleConstants.hasAnyRole(authentication, RoleConstants.LEAD_ROLES)) {
+            if (task.getCreatedBy() != null && loggedInUser.getId().equals(task.getCreatedBy().getId())) {
+                return true;
+            }
+            if (task.getProjects() != null && task.getProjects().getLeads() != null
+                    && loggedInUser.getId().equals(task.getProjects().getLeads().getId())) {
+                return true;
+            }
+        }
+        return assignRepository.findByAssignTo(loggedInUser).stream()
+                .anyMatch(a -> a.getTasks() != null && task.getId().equals(a.getTasks().getId()));
+    }
+
+    public boolean canLeadManageProject(Projects project, Authentication authentication) {
+        if (RoleConstants.hasAnyRole(authentication, RoleConstants.MANAGER_ROLES)) {
+            return true;
+        }
+        if (project == null || project.getLeads() == null) {
+            return false;
+        }
+        Users loggedInUser = authUserService.getLoggedInUser();
+        return loggedInUser != null && loggedInUser.getId().equals(project.getLeads().getId());
     }
 
     @Override
@@ -94,7 +180,7 @@ public class TaskServices implements TasksInfo {
     public List<Tasks> AssignTask() {
         Users loggedInUser = authUserService.getLoggedInUser();
         Map<Long, Tasks> uniqueTasks = new LinkedHashMap<>();
-        for (Tasks t : taskReposigory.findByCreatedByOrAssignTo(loggedInUser, loggedInUser)) {
+        for (Tasks t : taskReposigory.findByAssignTo(loggedInUser)) {
             if (t != null && t.getId() != null) {
                 uniqueTasks.put(t.getId(), t);
             }
@@ -108,13 +194,43 @@ public class TaskServices implements TasksInfo {
         return new ArrayList<>(uniqueTasks.values());
     }
 
-    public void changeState(Stages Stage, Long Id){
-        Optional<Stages> stages = stageServices.findOne(Stage.getId());
-        Optional<Tasks> tasks = taskReposigory.findById(Id);
-        if(tasks.isPresent()) {
-            Tasks tasks1 = tasks.get();
-            if(stages.isPresent()) tasks1.setStages(stages.get());
-            taskReposigory.save(tasks1);
+    @Transactional
+    public Tasks changeState(Stages stage, Long id) {
+        Tasks task = taskReposigory.findById(id).orElse(null);
+        if (task == null) {
+            return null;
         }
+        Optional<Stages> resolved = Optional.empty();
+        if (stage != null && stage.getId() != null) {
+            resolved = stageServices.findOne(stage.getId());
+        } else if (stage != null && stage.getStagesName() != null && !stage.getStagesName().isBlank()) {
+            resolved = stageServices.findByName(stage.getStagesName());
+        }
+        resolved.ifPresent(task::setStages);
+        return taskReposigory.save(task);
+    }
+
+    @Transactional
+    public Tasks assignDeveloper(Long taskId, Long userId) {
+        Tasks task = taskReposigory.findById(taskId).orElse(null);
+        if (task == null) {
+            return null;
+        }
+        Users developer = userServices.findOne(userId)
+                .orElseThrow(() -> new IllegalArgumentException("Developer user not found"));
+        task.setAssignTo(developer);
+        return taskReposigory.save(task);
+    }
+
+    @Transactional
+    public void deleteTask(Long taskId) {
+        Tasks task = taskReposigory.findById(taskId)
+                .orElseThrow(() -> new IllegalArgumentException("Task not found"));
+        commentsRepository.deleteAll(commentsRepository.findByTasks_Id(taskId));
+        imagesRepository.deleteAll(imagesRepository.findByTasks_Id(taskId));
+        assignRepository.findAll().stream()
+                .filter(a -> a.getTasks() != null && taskId.equals(a.getTasks().getId()))
+                .forEach(assignRepository::delete);
+        taskReposigory.delete(task);
     }
 }

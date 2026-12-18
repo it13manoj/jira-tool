@@ -20,14 +20,18 @@ public class StageServices implements StageInfo {
 
     @Override
     public void Create(Stages stages) {
-            stages.setCreatedBy(authUserService.getLoggedInUser());
-            stages.setStatus(true);
-            stagesRepository.save(stages);
+        saveStage(stages);
+    }
+
+    public Stages saveStage(Stages stages) {
+        stages.setCreatedBy(authUserService.getLoggedInUser());
+        stages.setStatus(true);
+        return stagesRepository.save(stages);
     }
 
     @Override
     public Stages findById(Long Id) {
-        return null;
+        return stagesRepository.findById(Id).orElse(null);
     }
 
     @Override
@@ -39,10 +43,18 @@ public class StageServices implements StageInfo {
         return stagesRepository.findByTypesTrue();
     }
 
-
     @Override
     public Optional<Stages> findOne(Long Id) {
-        return stagesRepository.findByIdAndTypesTrue(Id);
+        return stagesRepository.findById(Id);
+    }
+
+    public Optional<Stages> findByName(String name) {
+        if (name == null || name.isBlank()) {
+            return Optional.empty();
+        }
+        return stagesRepository.findAll().stream()
+                .filter(s -> s.getStagesName() != null && s.getStagesName().equalsIgnoreCase(name.trim()))
+                .findFirst();
     }
 
     @Override

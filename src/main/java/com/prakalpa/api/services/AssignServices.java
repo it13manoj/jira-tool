@@ -50,7 +50,14 @@ public class AssignServices implements AssignInfo {
 
         if (assigns.getProjects() != null && assigns.getProjects().getId() != null) {
             projectRepository.findById(assigns.getProjects().getId())
-                    .ifPresent(assigns::setProjects);
+                    .ifPresent(project -> {
+                        if (assigns.getTasks() == null || assigns.getTasks().getId() == null) {
+                            project.setLeads(assigns.getAssignTo());
+                            project.setAssignee(assigns.getAssignTo().getUsername());
+                            projectRepository.save(project);
+                        }
+                        assigns.setProjects(project);
+                    });
         }
 
         if (assigns.getTasks() != null && assigns.getTasks().getId() != null) {

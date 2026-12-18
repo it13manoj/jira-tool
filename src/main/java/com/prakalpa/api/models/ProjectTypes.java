@@ -1,5 +1,6 @@
 package com.prakalpa.api.models;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
 import jakarta.persistence.*;
 import lombok.Data;
 import lombok.Getter;
@@ -18,6 +19,7 @@ public class ProjectTypes {
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
+    @JsonAlias("Id")
     private Long Id;
 
     @Column(name = "type_name")

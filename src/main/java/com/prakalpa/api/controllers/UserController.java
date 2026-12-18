@@ -59,55 +59,15 @@ public class UserController {
     }
 
     @PostMapping("/auth/register")
-    public ResponseEntity<?> registerUser(@RequestBody Users user) {
-        return createUserAccount(user, true, false);
+    public ResponseEntity<?> registerUser(@RequestBody(required = false) Users user) {
+        return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                .body(Map.of("message", "Manual registration is disabled. Please continue with Google or GitHub."));
     }
 
     @PostMapping("/auth/login")
-    public ResponseEntity<?> authenticateUser(@RequestBody LoginRequest loginRequest) {
-        if (loginRequest == null
-                || loginRequest.getUsername() == null || loginRequest.getUsername().isBlank()
-                || loginRequest.getPassword() == null || loginRequest.getPassword().isBlank()) {
-            return ResponseEntity.badRequest()
-                    .body(Map.of("message", "Username and password are required"));
-        }
-        try {
-            // 1. Authenticate username and password
-            Authentication authentication = authenticationManager.authenticate(
-                    new UsernamePasswordAuthenticationToken(
-                            loginRequest.getUsername().trim(),
-                            loginRequest.getPassword()
-                    )
-            );
-
-            // 2. Set authentication in Security Context
-            SecurityContextHolder.getContext().setAuthentication(authentication);
-
-            // 3. Extract roles/authorities
-            List<String> roles = authentication.getAuthorities().stream()
-                    .map(GrantedAuthority::getAuthority)
-                    .collect(Collectors.toList());
-
-            // 4. Generate JWT Token
-            String jwt = tokenProvider.generateToken(authentication, roles);
-
-            Long userId = null;
-            String role = roles.isEmpty() ? null : roles.get(0);
-            if (authentication.getPrincipal() instanceof CustomUserDetails customUserDetails) {
-                Users entity = customUserDetails.getUserDetails();
-                userId = entity.getId();
-                if (entity.getRoles() != null) {
-                    role = entity.getRoles().getRoleName();
-                }
-            }
-
-            // 5. Return token response
-            return ResponseEntity.ok(new AuthResponse(jwt, userId, role));
-
-        } catch (AuthenticationException e) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
-                    .body(Map.of("message", "Invalid username or password"));
-        }
+    public ResponseEntity<?> authenticateUser(@RequestBody(required = false) LoginRequest loginRequest) {
+        return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                .body(Map.of("message", "Manual login is disabled. Please continue with Google or GitHub."));
     }
 
     @GetMapping(path = {"/admin/users", "/users"})
