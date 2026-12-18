@@ -2,11 +2,13 @@ package com.prakalpa.api.services;
 
 import com.prakalpa.api.models.*;
 import com.prakalpa.api.repository.*;
+import com.prakalpa.api.utils.CustomException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
@@ -19,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 @ExtendWith(MockitoExtension.class)
@@ -216,5 +219,39 @@ class JiraSyncServiceTest {
         assertEquals("10001", syncedProject.getJiraProjectId());
         assertTrue(syncedProject.isSyncedFromJira());
         assertEquals(lead, syncedProject.getLeads());
+    }
+
+    @Test
+    void syncProjectDetectsScopedTokenMissingJiraScopes() {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        jiraSyncService.setRestClient(builder.build());
+
+        Users manager = new Users();
+        manager.setId(1L);
+        when(authUserService.getLoggedInUser()).thenReturn(manager);
+        when(gitTokenStorageService.getJiraConfig(1L)).thenReturn(Map.of());
+
+        server.expect(requestTo("https://acme.atlassian.net/rest/api/3/project/KAN"))
+                .andRespond(withStatus(HttpStatus.NOT_FOUND));
+        server.expect(requestTo("https://acme.atlassian.net/rest/api/3/myself"))
+                .andRespond(withStatus(HttpStatus.UNAUTHORIZED));
+        server.expect(requestTo("https://acme.atlassian.net/_edge/tenant_info"))
+                .andRespond(withSuccess("{\"cloudId\":\"cloud-123\"}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://api.atlassian.com/ex/jira/cloud-123/rest/api/3/project/KAN"))
+                .andRespond(withStatus(HttpStatus.UNAUTHORIZED)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .body("{\"code\":401,\"message\":\"Unauthorized; scope does not match\"}"));
+
+        CustomException ex = assertThrows(CustomException.class, () -> jiraSyncService.syncProject(Map.of(
+                "jiraProjectId", "https://acme.atlassian.net/jira/software/projects/KAN/boards/1",
+                "jiraSiteUrl", "https://acme.atlassian.net/",
+                "jiraEmail", "manager@company.com",
+                "jiraApiToken", "scoped-token"
+        )));
+
+        server.verify();
+        assertEquals(HttpStatus.UNAUTHORIZED, ex.getStatus());
+        assertTrue(ex.getMessage().contains("missing Jira read scopes"));
     }
 }

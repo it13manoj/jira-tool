@@ -113,14 +113,15 @@ public class JiraSyncService {
             throw new CustomException("Sync payload is required");
         }
 
-        String jiraProjectIdInput = firstNonBlank(
+        String rawProjectInput = firstNonBlank(
                 asString(request.get("jiraProjectId")),
                 asString(request.get("projectId")),
                 asString(request.get("projectKey"))
         );
-        if (isBlank(jiraProjectIdInput)) {
+        if (isBlank(rawProjectInput)) {
             throw new CustomException("Jira Project ID or Key is required");
         }
+        String jiraProjectIdInput = extractProjectKeyOrId(rawProjectInput);
 
         Users currentManager = authUserService.getLoggedInUser();
         Long currentUserId = currentManager != null ? currentManager.getId() : null;
@@ -129,6 +130,7 @@ public class JiraSyncService {
         String siteUrl = normalizeSiteUrl(firstNonBlank(
                 asString(request.get("jiraSiteUrl")),
                 asString(request.get("siteUrl")),
+                extractSiteOriginFromUrl(rawProjectInput),
                 asString(savedConfig.get("jiraSiteUrl")),
                 defaultJiraBaseUrl
         ));
@@ -155,7 +157,9 @@ public class JiraSyncService {
         String authHeader = buildAuthorizationHeader(jiraEmail, jiraApiToken);
         String encodedProject = URLEncoder.encode(jiraProjectIdInput.trim(), StandardCharsets.UTF_8);
 
-        Map<String, Object> jiraProject = fetchJiraProject(siteUrl, encodedProject, authHeader);
+        ResolvedJiraProject resolvedJira = fetchJiraProjectWithFallback(siteUrl, jiraProjectIdInput, encodedProject, authHeader);
+        String apiBaseUrl = resolvedJira.apiBaseUrl();
+        Map<String, Object> jiraProject = resolvedJira.project();
         if (jiraProject == null || jiraProject.isEmpty()) {
             throw new CustomException("Jira project not found: " + jiraProjectIdInput);
         }
@@ -176,7 +180,7 @@ public class JiraSyncService {
         Categories category = resolveOrCreateCategory(extractNestedName(asMap(jiraProject.get("projectCategory")), "name"), currentManager);
         ProjectTypes projectType = resolveOrCreateProjectType(asString(jiraProject.get("projectTypeKey")), currentManager);
         Template template = resolveOrCreateTemplate(asString(jiraProject.get("style")), currentManager);
-        List<Stages> syncedStages = syncProjectStatuses(siteUrl, encodedProject, authHeader, currentManager);
+        List<Stages> syncedStages = syncProjectStatuses(apiBaseUrl, encodedProject, authHeader, currentManager);
         Stages defaultStage = syncedStages.isEmpty()
                 ? resolveOrCreateStage("To Do", true, currentManager)
                 : syncedStages.get(0);
@@ -204,7 +208,7 @@ public class JiraSyncService {
 
         Projects savedProject = projectRepository.save(project);
 
-        List<Map<String, Object>> remoteIssues = fetchProjectIssues(siteUrl, remoteProjectKey, authHeader);
+        List<Map<String, Object>> remoteIssues = fetchProjectIssues(apiBaseUrl, remoteProjectKey, authHeader);
         Permissions defaultPermission = resolveOrCreateDefaultPermission(currentManager);
 
         int createdTasks = 0;
@@ -292,18 +296,67 @@ public class JiraSyncService {
         return Optional.empty();
     }
 
-    private Map<String, Object> fetchJiraProject(String siteUrl, String encodedProject, String authHeader) {
+    private record ResolvedJiraProject(String apiBaseUrl, Map<String, Object> project) {}
+
+    private ResolvedJiraProject fetchJiraProjectWithFallback(
+            String siteUrl,
+            String projectKeyOrId,
+            String encodedProject,
+            String authHeader) {
         try {
-            return getForMap(siteUrl + "/rest/api/3/project/" + encodedProject, authHeader);
+            Map<String, Object> direct = getForMap(siteUrl + "/rest/api/3/project/" + encodedProject, authHeader);
+            return new ResolvedJiraProject(siteUrl, direct);
         } catch (HttpStatusCodeException ex) {
             if (ex.getStatusCode() == HttpStatus.NOT_FOUND) {
-                try {
-                    return getForMap(siteUrl + "/rest/api/2/project/" + encodedProject, authHeader);
-                } catch (HttpStatusCodeException inner) {
-                    throw translateJiraHttpException(inner, "Project not found in Jira");
+                // Check whether auth actually succeeded on siteUrl; Jira hides private projects as 404 when unauthenticated
+                boolean directAuthValid = isDirectSiteAuthenticated(siteUrl, authHeader);
+                if (directAuthValid) {
+                    try {
+                        Map<String, Object> v2 = getForMap(siteUrl + "/rest/api/2/project/" + encodedProject, authHeader);
+                        return new ResolvedJiraProject(siteUrl, v2);
+                    } catch (HttpStatusCodeException v2Ex) {
+                        throw translateJiraHttpException(v2Ex, "Jira project '" + projectKeyOrId + "' was not found");
+                    }
+                }
+            }
+
+            if (ex.getStatusCode() == HttpStatus.UNAUTHORIZED
+                    || ex.getStatusCode() == HttpStatus.FORBIDDEN
+                    || ex.getStatusCode() == HttpStatus.NOT_FOUND) {
+                String scopedBase = resolveAtlassianCloudGatewayUrl(siteUrl);
+                if (scopedBase != null) {
+                    try {
+                        Map<String, Object> scopedProject = getForMap(scopedBase + "/rest/api/3/project/" + encodedProject, authHeader);
+                        return new ResolvedJiraProject(scopedBase, scopedProject);
+                    } catch (HttpStatusCodeException scopedEx) {
+                        throw translateJiraHttpException(scopedEx, "Failed to fetch project from Jira");
+                    }
                 }
             }
             throw translateJiraHttpException(ex, "Failed to fetch project from Jira");
+        }
+    }
+
+    private boolean isDirectSiteAuthenticated(String siteUrl, String authHeader) {
+        try {
+            Map<String, Object> me = getForMap(siteUrl + "/rest/api/3/myself", authHeader);
+            return me != null && !me.isEmpty();
+        } catch (HttpStatusCodeException ex) {
+            return false;
+        }
+    }
+
+    private String resolveAtlassianCloudGatewayUrl(String siteUrl) {
+        try {
+            Map<String, Object> tenant = restClient.get()
+                    .uri(siteUrl + "/_edge/tenant_info")
+                    .header(HttpHeaders.ACCEPT, "application/json")
+                    .retrieve()
+                    .body(new ParameterizedTypeReference<>() {});
+            String cloudId = tenant != null ? asString(tenant.get("cloudId")) : null;
+            return !isBlank(cloudId) ? "https://api.atlassian.com/ex/jira/" + cloudId : null;
+        } catch (Exception ignored) {
+            return null;
         }
     }
 
@@ -391,11 +444,25 @@ public class JiraSyncService {
 
     private CustomException translateJiraHttpException(HttpStatusCodeException ex, String fallbackMessage) {
         int code = ex.getStatusCode().value();
+        String responseBody = ex.getResponseBodyAsString();
+        if (responseBody != null && responseBody.toLowerCase().contains("scope does not match")) {
+            return new CustomException(
+                    "Your Atlassian API token is missing Jira read scopes (\"scope does not match\"). "
+                            + "Create a classic unscoped Atlassian API token or enable Jira scopes (read:jira-work, read:jira-user).",
+                    HttpStatus.UNAUTHORIZED
+            );
+        }
         if (code == 401 || code == 403) {
-            return new CustomException("Jira authentication failed (" + code + "). Check your Jira email and API token.");
+            return new CustomException(
+                    "Jira authentication failed (" + code + "). Check your Atlassian email and API token.",
+                    HttpStatus.UNAUTHORIZED
+            );
         }
         if (code == 404) {
-            return new CustomException("Jira project was not found (404). Verify the Jira Project ID / Key and Site URL.");
+            return new CustomException(
+                    "Jira project was not found (404). Verify the Jira Project ID / Key, Site URL, and project permissions.",
+                    HttpStatus.NOT_FOUND
+            );
         }
         return new CustomException(fallbackMessage + " (HTTP " + code + ")");
     }
@@ -523,6 +590,35 @@ public class JiraSyncService {
             return "Basic " + Base64.getEncoder().encodeToString(raw.getBytes(StandardCharsets.UTF_8));
         }
         return "Bearer " + apiToken.trim();
+    }
+
+    private static String extractProjectKeyOrId(String input) {
+        if (isBlank(input)) {
+            return null;
+        }
+        String trimmed = input.trim();
+        java.util.regex.Matcher matcher = java.util.regex.Pattern
+                .compile("/projects/([A-Za-z0-9_-]+)")
+                .matcher(trimmed);
+        if (matcher.find()) {
+            return matcher.group(1);
+        }
+        return trimmed;
+    }
+
+    private static String extractSiteOriginFromUrl(String input) {
+        if (isBlank(input) || !input.contains("://")) {
+            return null;
+        }
+        try {
+            java.net.URI uri = java.net.URI.create(input.trim());
+            if (uri.getScheme() != null && uri.getHost() != null) {
+                return uri.getScheme() + "://" + uri.getHost() + (uri.getPort() > 0 ? ":" + uri.getPort() : "");
+            }
+        } catch (Exception ignored) {
+            // Not a URL
+        }
+        return null;
     }
 
     private static String normalizeSiteUrl(String url) {
