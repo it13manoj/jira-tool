@@ -32,6 +32,10 @@ class JiraSyncServiceTest {
     @Mock
     private TaskReposigory taskReposigory;
     @Mock
+    private CommentsRepository commentsRepository;
+    @Mock
+    private UserGitConfigRepository userGitConfigRepository;
+    @Mock
     private CategoriesRepository categoriesRepository;
     @Mock
     private ProjectTypeRepository projectTypeRepository;
@@ -143,6 +147,13 @@ class JiraSyncServiceTest {
             return t;
         });
 
+        when(commentsRepository.findByJiraCommentId("30001")).thenReturn(Optional.empty());
+        when(commentsRepository.save(any(Comments.class))).thenAnswer(inv -> {
+            Comments c = inv.getArgument(0);
+            c.setId(200L);
+            return c;
+        });
+
         server.expect(requestTo("https://acme.atlassian.net/rest/api/3/project/10001"))
                 .andRespond(withSuccess("""
                         {
@@ -200,6 +211,24 @@ class JiraSyncServiceTest {
                         }
                         """, MediaType.APPLICATION_JSON));
 
+        server.expect(requestTo("https://acme.atlassian.net/rest/api/3/issue/PAY-10/comment"))
+                .andRespond(withSuccess("""
+                        {
+                          "comments": [
+                            {
+                              "id": "30001",
+                              "body": {
+                                "type": "doc",
+                                "content": [
+                                  { "type": "paragraph", "content": [ { "type": "text", "text": "Synced from Jira comment" } ] }
+                                ]
+                              },
+                              "author": { "emailAddress": "lead@company.com", "displayName": "Lead User" }
+                            }
+                          ]
+                        }
+                        """, MediaType.APPLICATION_JSON));
+
         Map<String, Object> result = jiraSyncService.syncProject(Map.of(
                 "jiraProjectId", "10001",
                 "jiraSiteUrl", "acme.atlassian.net",
@@ -211,7 +240,9 @@ class JiraSyncServiceTest {
         verify(gitTokenStorageService).saveJiraConfig(1L, "https://acme.atlassian.net", "manager@company.com", "atlassian-secret");
         assertEquals(1, result.get("syncedTasksCount"));
         assertEquals(1, result.get("createdTasksCount"));
+        assertEquals(1, result.get("commentsSyncedCount"));
         assertEquals(2, result.get("stagesSynced"));
+        verify(commentsRepository).save(any(Comments.class));
 
         Projects syncedProject = (Projects) result.get("project");
         assertEquals("Payments Portal", syncedProject.getProjectName());
@@ -253,5 +284,59 @@ class JiraSyncServiceTest {
         server.verify();
         assertEquals(HttpStatus.UNAUTHORIZED, ex.getStatus());
         assertTrue(ex.getMessage().contains("missing Jira read scopes"));
+    }
+
+    @Test
+    void pushNewTaskAndCommentToJiraStoresRemoteKeys() {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        jiraSyncService.setRestClient(builder.build());
+
+        Users manager = new Users();
+        manager.setId(1L);
+
+        Projects project = new Projects();
+        project.setId(50L);
+        project.setProjectKey("KAN");
+        project.setJiraSiteUrl("https://acme.atlassian.net");
+        project.setSyncedFromJira(true);
+        project.setCreatedBy(manager);
+
+        Tasks localTask = new Tasks();
+        localTask.setId(101L);
+        localTask.setProjects(project);
+        localTask.setSummary("Add checkout validation");
+        localTask.setDescription("Validate card fields");
+
+        when(authUserService.getLoggedInUserId()).thenReturn(1L);
+        when(gitTokenStorageService.getJiraConfig(1L)).thenReturn(Map.of(
+                "jiraSiteUrl", "https://acme.atlassian.net",
+                "jiraEmail", "manager@company.com",
+                "jiraApiToken", "classic-token"
+        ));
+        when(taskReposigory.save(any(Tasks.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(commentsRepository.save(any(Comments.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        Comments localComment = new Comments();
+        localComment.setId(205L);
+        localComment.setTasks(localTask);
+        localComment.setStatements("Verified on staging");
+
+        server.expect(requestTo("https://acme.atlassian.net/rest/api/3/myself"))
+                .andRespond(withSuccess("{\"accountId\":\"acc-1\"}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://acme.atlassian.net/rest/api/3/issue"))
+                .andRespond(withSuccess("{\"id\":\"10055\",\"key\":\"KAN-3\"}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://acme.atlassian.net/rest/api/3/myself"))
+                .andRespond(withSuccess("{\"accountId\":\"acc-1\"}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://acme.atlassian.net/rest/api/3/issue/KAN-3/comment"))
+                .andRespond(withSuccess("{\"id\":\"40099\"}", MediaType.APPLICATION_JSON));
+
+        jiraSyncService.pushNewTaskToJira(localTask);
+        assertEquals("10055", localTask.getJiraIssueId());
+        assertEquals("KAN-3", localTask.getJiraIssueKey());
+
+        jiraSyncService.pushCommentToJira(localTask, localComment);
+        assertEquals("40099", localComment.getJiraCommentId());
+        server.verify();
     }
 }

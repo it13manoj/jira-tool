@@ -32,6 +32,9 @@ public class CommentsServices implements CommentsInfo {
     @Autowired
     private UserRepository userRepository;
 
+    @Autowired(required = false)
+    private JiraSyncService jiraSyncService;
+
     @Override
     @Transactional
     public void create(Comments comments) {
@@ -57,7 +60,10 @@ public class CommentsServices implements CommentsInfo {
         if (comments.getAssignTo() == null) {
             comments.setAssignTo(loggedInUser);
         }
-        commentsRepository.save(comments);
+        Comments saved = commentsRepository.save(comments);
+        if (jiraSyncService != null && saved.getTasks() != null) {
+            jiraSyncService.pushCommentToJira(saved.getTasks(), saved);
+        }
     }
 
     @Override

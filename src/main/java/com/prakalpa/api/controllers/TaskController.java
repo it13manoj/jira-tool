@@ -9,9 +9,11 @@ import com.prakalpa.api.models.Stages;
 import com.prakalpa.api.models.Tasks;
 import com.prakalpa.api.models.Users;
 import com.prakalpa.api.services.AuthUserService;
+import com.prakalpa.api.services.JiraSyncService;
 import com.prakalpa.api.services.ProjectsServices;
 import com.prakalpa.api.services.StageServices;
 import com.prakalpa.api.services.TaskServices;
+import com.prakalpa.api.utils.CustomException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -38,6 +40,9 @@ public class TaskController {
 
     @Autowired
     private StageServices stageServices;
+
+    @Autowired(required = false)
+    private JiraSyncService jiraSyncService;
 
     @PreAuthorize(RoleConstants.HAS_MANAGEMENT_ACCESS)
     @PostMapping(path = "/create")
@@ -301,5 +306,25 @@ public class TaskController {
 
         Tasks updated = taskServices.changeState(stage, id);
         return ResponseEntity.ok(updated);
+    }
+
+    @PostMapping(path = "/{id}/sync-jira")
+    public ResponseEntity<?> syncTaskFromJira(@PathVariable("id") Long id, Authentication authentication) {
+        Tasks task = taskServices.findById(id);
+        if (task == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("message", "Task not found"));
+        }
+        if (!taskServices.canAccessTask(task, authentication)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(Map.of("message", "You can only sync tasks assigned to you"));
+        }
+        if (jiraSyncService == null) {
+            return ResponseEntity.ok(Map.of("syncedCommentsCount", 0));
+        }
+        try {
+            return ResponseEntity.ok(jiraSyncService.syncTaskCommentsFromJira(id));
+        } catch (CustomException ex) {
+            return ResponseEntity.status(ex.getStatus()).body(Map.of("message", ex.getMessage()));
+        }
     }
 }

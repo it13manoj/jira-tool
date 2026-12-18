@@ -20,8 +20,11 @@ public class Comments {
     @JsonAlias("Id")
     private Long Id;
 
-    @Column(name = "statements")
+    @Column(name = "statements", columnDefinition = "TEXT")
     private String statements;
+
+    @Column(name = "jira_comment_id", length = 100)
+    private String jiraCommentId;
 
     @ManyToOne(fetch = FetchType.EAGER)
     @JoinColumn(name = "project_id")

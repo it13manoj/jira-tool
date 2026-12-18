@@ -3,11 +3,14 @@ package com.prakalpa.api.services;
 import com.prakalpa.api.models.*;
 import com.prakalpa.api.repository.*;
 import com.prakalpa.api.utils.CustomException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.client.HttpStatusCodeException;
@@ -24,11 +27,19 @@ import java.util.stream.Collectors;
 @Service
 public class JiraSyncService {
 
+    private static final Logger log = LoggerFactory.getLogger(JiraSyncService.class);
+
     @Autowired
     private ProjectRepository projectRepository;
 
     @Autowired
     private TaskReposigory taskReposigory;
+
+    @Autowired
+    private CommentsRepository commentsRepository;
+
+    @Autowired
+    private UserGitConfigRepository userGitConfigRepository;
 
     @Autowired
     private CategoriesRepository categoriesRepository;
@@ -213,6 +224,7 @@ public class JiraSyncService {
 
         int createdTasks = 0;
         int updatedTasks = 0;
+        int commentsSynced = 0;
         for (Map<String, Object> issue : remoteIssues) {
             String remoteIssueId = asString(issue.get("id"));
             String remoteIssueKey = asString(issue.get("key"));
@@ -252,7 +264,10 @@ public class JiraSyncService {
                 task.setCreatedBy(currentManager);
             }
 
-            taskReposigory.save(task);
+            Tasks savedTask = taskReposigory.save(task);
+            if (!isBlank(remoteIssueKey)) {
+                commentsSynced += syncCommentsForIssue(apiBaseUrl, remoteIssueKey, savedTask, authHeader, currentManager);
+            }
             if (isNew) {
                 createdTasks++;
             } else {
@@ -266,8 +281,337 @@ public class JiraSyncService {
         response.put("syncedTasksCount", createdTasks + updatedTasks);
         response.put("createdTasksCount", createdTasks);
         response.put("updatedTasksCount", updatedTasks);
+        response.put("commentsSyncedCount", commentsSynced);
         response.put("stagesSynced", syncedStages.size());
         return response;
+    }
+
+    @Transactional
+    public Map<String, Object> syncTaskCommentsFromJira(Long taskId) {
+        Tasks task = taskReposigory.findById(taskId)
+                .orElseThrow(() -> new CustomException("Task not found", HttpStatus.NOT_FOUND));
+        if (isBlank(task.getJiraIssueKey())) {
+            return Map.of("syncedCommentsCount", 0, "message", "Task is not linked to a Jira issue");
+        }
+        JiraCredentials creds = resolveCredentialsForProject(task.getProjects());
+        if (creds == null) {
+            return Map.of("syncedCommentsCount", 0, "message", "No saved Jira credentials available");
+        }
+        String apiBaseUrl = resolveWorkingApiBaseUrl(creds.siteUrl(), creds.authHeader());
+        if (apiBaseUrl == null) {
+            return Map.of("syncedCommentsCount", 0, "message", "Unable to reach Jira API");
+        }
+        Users actor = resolveActorUser(task.getProjects());
+        int synced = syncCommentsForIssue(apiBaseUrl, task.getJiraIssueKey(), task, creds.authHeader(), actor);
+        return Map.of(
+                "syncedCommentsCount", synced,
+                "jiraIssueKey", task.getJiraIssueKey(),
+                "message", "Synced " + synced + " comment(s) from Jira"
+        );
+    }
+
+    @Transactional
+    public void pushNewTaskToJira(Tasks savedTask) {
+        if (savedTask == null || savedTask.getProjects() == null
+                || !savedTask.getProjects().isSyncedFromJira()
+                || !isBlank(savedTask.getJiraIssueKey())) {
+            return;
+        }
+        Projects project = savedTask.getProjects();
+        JiraCredentials creds = resolveCredentialsForProject(project);
+        if (creds == null || isBlank(project.getProjectKey())) {
+            log.warn("Skipping Jira task push for project {}: missing Jira credentials or project key", project.getId());
+            return;
+        }
+
+        try {
+            String apiBaseUrl = resolveWorkingApiBaseUrl(creds.siteUrl(), creds.authHeader());
+            if (apiBaseUrl == null) {
+                log.warn("Skipping Jira task push for task {}: Jira API base URL unreachable", savedTask.getId());
+                return;
+            }
+
+            Map<String, Object> fieldsV3 = new LinkedHashMap<>();
+            fieldsV3.put("project", Map.of("key", project.getProjectKey()));
+            fieldsV3.put("summary", firstNonBlank(savedTask.getSummary(), "New Task"));
+            fieldsV3.put("issuetype", Map.of("name", "Task"));
+            if (!isBlank(savedTask.getDescription())) {
+                fieldsV3.put("description", buildAdfDocument(savedTask.getDescription()));
+            }
+
+            Map<String, Object> createdIssue;
+            try {
+                createdIssue = postForMap(apiBaseUrl + "/rest/api/3/issue", creds.authHeader(), Map.of("fields", fieldsV3));
+            } catch (HttpStatusCodeException ex) {
+                if (ex.getStatusCode() == HttpStatus.NOT_FOUND) {
+                    Map<String, Object> fieldsV2 = new LinkedHashMap<>(fieldsV3);
+                    if (!isBlank(savedTask.getDescription())) {
+                        fieldsV2.put("description", savedTask.getDescription());
+                    }
+                    createdIssue = postForMap(apiBaseUrl + "/rest/api/2/issue", creds.authHeader(), Map.of("fields", fieldsV2));
+                } else {
+                    throw ex;
+                }
+            }
+
+            String remoteId = createdIssue != null ? asString(createdIssue.get("id")) : null;
+            String remoteKey = createdIssue != null ? asString(createdIssue.get("key")) : null;
+            if (!isBlank(remoteKey)) {
+                savedTask.setJiraIssueId(remoteId);
+                savedTask.setJiraIssueKey(remoteKey);
+                taskReposigory.save(savedTask);
+
+                if (savedTask.getStages() != null && !isBlank(savedTask.getStages().getStagesName())) {
+                    pushTaskTransitionToJiraInternal(apiBaseUrl, remoteKey, savedTask.getStages().getStagesName(), creds.authHeader());
+                }
+            }
+        } catch (Exception ex) {
+            log.warn("Failed to push new local task {} to Jira: {}", savedTask.getId(), ex.getMessage());
+        }
+    }
+
+    @Transactional
+    public void pushCommentToJira(Tasks task, Comments savedComment) {
+        if (task == null || isBlank(task.getJiraIssueKey())
+                || savedComment == null || !isBlank(savedComment.getJiraCommentId())
+                || isBlank(savedComment.getStatements())) {
+            return;
+        }
+        JiraCredentials creds = resolveCredentialsForProject(task.getProjects());
+        if (creds == null) {
+            log.warn("Skipping Jira comment push for task {}: missing Jira credentials", task.getJiraIssueKey());
+            return;
+        }
+        try {
+            String apiBaseUrl = resolveWorkingApiBaseUrl(creds.siteUrl(), creds.authHeader());
+            if (apiBaseUrl == null) {
+                return;
+            }
+            Map<String, Object> createdComment;
+            try {
+                createdComment = postForMap(
+                        apiBaseUrl + "/rest/api/3/issue/" + task.getJiraIssueKey() + "/comment",
+                        creds.authHeader(),
+                        Map.of("body", buildAdfDocument(savedComment.getStatements()))
+                );
+            } catch (HttpStatusCodeException ex) {
+                if (ex.getStatusCode() == HttpStatus.NOT_FOUND) {
+                    createdComment = postForMap(
+                            apiBaseUrl + "/rest/api/2/issue/" + task.getJiraIssueKey() + "/comment",
+                            creds.authHeader(),
+                            Map.of("body", savedComment.getStatements())
+                    );
+                } else {
+                    throw ex;
+                }
+            }
+
+            String remoteCommentId = createdComment != null ? asString(createdComment.get("id")) : null;
+            if (!isBlank(remoteCommentId)) {
+                savedComment.setJiraCommentId(remoteCommentId);
+                commentsRepository.save(savedComment);
+            }
+        } catch (Exception ex) {
+            log.warn("Failed to push comment {} to Jira issue {}: {}", savedComment.getId(), task.getJiraIssueKey(), ex.getMessage());
+        }
+    }
+
+    public void pushTaskTransitionToJira(Tasks task, String targetStageName) {
+        if (task == null || isBlank(task.getJiraIssueKey()) || isBlank(targetStageName)) {
+            return;
+        }
+        JiraCredentials creds = resolveCredentialsForProject(task.getProjects());
+        if (creds == null) {
+            return;
+        }
+        try {
+            String apiBaseUrl = resolveWorkingApiBaseUrl(creds.siteUrl(), creds.authHeader());
+            if (apiBaseUrl != null) {
+                pushTaskTransitionToJiraInternal(apiBaseUrl, task.getJiraIssueKey(), targetStageName, creds.authHeader());
+            }
+        } catch (Exception ex) {
+            log.warn("Failed to push status transition '{}' for Jira issue {}: {}", targetStageName, task.getJiraIssueKey(), ex.getMessage());
+        }
+    }
+
+    private void pushTaskTransitionToJiraInternal(String apiBaseUrl, String issueKey, String targetStageName, String authHeader) {
+        try {
+            Map<String, Object> body = getForMap(apiBaseUrl + "/rest/api/3/issue/" + issueKey + "/transitions", authHeader);
+            Object rawTransitions = body != null ? body.get("transitions") : null;
+            if (!(rawTransitions instanceof List<?> list)) {
+                return;
+            }
+            for (Object item : list) {
+                Map<String, Object> tr = asMap(item);
+                String transitionId = asString(tr.get("id"));
+                String transitionName = asString(tr.get("name"));
+                String toName = extractNestedName(asMap(tr.get("to")), "name");
+                if (!isBlank(transitionId) && (targetStageName.equalsIgnoreCase(toName) || targetStageName.equalsIgnoreCase(transitionName))) {
+                    postForMap(
+                            apiBaseUrl + "/rest/api/3/issue/" + issueKey + "/transitions",
+                            authHeader,
+                            Map.of("transition", Map.of("id", transitionId))
+                    );
+                    return;
+                }
+            }
+        } catch (Exception ex) {
+            log.warn("Could not transition Jira issue {} to {}: {}", issueKey, targetStageName, ex.getMessage());
+        }
+    }
+
+    private int syncCommentsForIssue(String apiBaseUrl, String issueKey, Tasks savedTask, String authHeader, Users fallbackActor) {
+        Map<String, Object> body;
+        try {
+            body = getForMap(apiBaseUrl + "/rest/api/3/issue/" + issueKey + "/comment", authHeader);
+        } catch (HttpStatusCodeException ex) {
+            if (ex.getStatusCode() == HttpStatus.NOT_FOUND) {
+                try {
+                    body = getForMap(apiBaseUrl + "/rest/api/2/issue/" + issueKey + "/comment", authHeader);
+                } catch (Exception ignored) {
+                    return 0;
+                }
+            } else {
+                log.warn("Could not fetch comments for Jira issue {}: {}", issueKey, ex.getMessage());
+                return 0;
+            }
+        } catch (Exception ex) {
+            log.warn("Could not fetch comments for Jira issue {}: {}", issueKey, ex.getMessage());
+            return 0;
+        }
+
+        Object rawComments = body != null ? body.get("comments") : null;
+        if (!(rawComments instanceof List<?> list) || list.isEmpty()) {
+            return 0;
+        }
+
+        int count = 0;
+        for (Object item : list) {
+            Map<String, Object> remoteComment = asMap(item);
+            String remoteCommentId = asString(remoteComment.get("id"));
+            String statement = extractPlainText(remoteComment.get("body"));
+            if (isBlank(statement)) {
+                continue;
+            }
+
+            Comments comment = !isBlank(remoteCommentId)
+                    ? commentsRepository.findByJiraCommentId(remoteCommentId).orElseGet(Comments::new)
+                    : new Comments();
+            Users author = resolveMatchedUser(asMap(remoteComment.get("author")), fallbackActor);
+
+            comment.setJiraCommentId(remoteCommentId);
+            comment.setStatements(statement);
+            comment.setTasks(savedTask);
+            comment.setProjects(savedTask.getProjects());
+            comment.setStatus(true);
+            if (comment.getAssignTo() == null) {
+                comment.setAssignTo(savedTask.getAssignTo() != null ? savedTask.getAssignTo() : author);
+            }
+            if (comment.getCreatedBy() == null) {
+                comment.setCreatedBy(author);
+            }
+            commentsRepository.save(comment);
+            count++;
+        }
+        return count;
+    }
+
+    private record JiraCredentials(String siteUrl, String authHeader) {}
+
+    private JiraCredentials resolveCredentialsForProject(Projects project) {
+        List<Long> candidateUserIds = new ArrayList<>();
+        try {
+            Long currentId = authUserService.getLoggedInUserId();
+            if (currentId != null) {
+                candidateUserIds.add(currentId);
+            }
+        } catch (Exception ignored) {
+            // May be called without security context
+        }
+        if (project != null && project.getCreatedBy() != null && project.getCreatedBy().getId() != null) {
+            if (!candidateUserIds.contains(project.getCreatedBy().getId())) {
+                candidateUserIds.add(project.getCreatedBy().getId());
+            }
+        }
+        if (project != null && project.getLeads() != null && project.getLeads().getId() != null) {
+            if (!candidateUserIds.contains(project.getLeads().getId())) {
+                candidateUserIds.add(project.getLeads().getId());
+            }
+        }
+
+        for (Long uid : candidateUserIds) {
+            Map<String, Object> cfg = gitTokenStorageService.getJiraConfig(uid);
+            String url = normalizeSiteUrl(firstNonBlank(asString(cfg.get("jiraSiteUrl")), project != null ? project.getJiraSiteUrl() : null));
+            String email = asString(cfg.get("jiraEmail"));
+            String token = asString(cfg.get("jiraApiToken"));
+            if (!isBlank(url) && !isBlank(token)) {
+                return new JiraCredentials(url, buildAuthorizationHeader(email, token));
+            }
+        }
+
+        for (UserGitConfig entity : userGitConfigRepository.findAll()) {
+            if (entity.getUserId() == null) {
+                continue;
+            }
+            Map<String, Object> cfg = gitTokenStorageService.getJiraConfig(entity.getUserId());
+            String url = normalizeSiteUrl(firstNonBlank(asString(cfg.get("jiraSiteUrl")), project != null ? project.getJiraSiteUrl() : null));
+            String email = asString(cfg.get("jiraEmail"));
+            String token = asString(cfg.get("jiraApiToken"));
+            if (!isBlank(url) && !isBlank(token)) {
+                return new JiraCredentials(url, buildAuthorizationHeader(email, token));
+            }
+        }
+
+        String envUrl = normalizeSiteUrl(firstNonBlank(defaultJiraBaseUrl, project != null ? project.getJiraSiteUrl() : null));
+        if (!isBlank(envUrl) && !isBlank(defaultJiraApiToken)) {
+            return new JiraCredentials(envUrl, buildAuthorizationHeader(defaultJiraEmail, defaultJiraApiToken));
+        }
+        return null;
+    }
+
+    private Users resolveActorUser(Projects project) {
+        try {
+            return authUserService.getLoggedInUser();
+        } catch (Exception ignored) {
+            if (project != null && project.getLeads() != null) {
+                return project.getLeads();
+            }
+            return project != null ? project.getCreatedBy() : null;
+        }
+    }
+
+    private String resolveWorkingApiBaseUrl(String siteUrl, String authHeader) {
+        if (isDirectSiteAuthenticated(siteUrl, authHeader)) {
+            return siteUrl;
+        }
+        String scopedBase = resolveAtlassianCloudGatewayUrl(siteUrl);
+        if (scopedBase != null) {
+            return scopedBase;
+        }
+        return siteUrl;
+    }
+
+    private static Map<String, Object> buildAdfDocument(String text) {
+        String safeText = text != null ? text : "";
+        List<Map<String, Object>> paragraphs = new ArrayList<>();
+        for (String line : safeText.split("\\r?\\n")) {
+            Map<String, Object> paragraph = new LinkedHashMap<>();
+            paragraph.put("type", "paragraph");
+            if (line.isEmpty()) {
+                paragraph.put("content", List.of());
+            } else {
+                paragraph.put("content", List.of(Map.of("type", "text", "text", line)));
+            }
+            paragraphs.add(paragraph);
+        }
+        if (paragraphs.isEmpty()) {
+            paragraphs.add(Map.of("type", "paragraph", "content", List.of()));
+        }
+        Map<String, Object> doc = new LinkedHashMap<>();
+        doc.put("type", "doc");
+        doc.put("version", 1);
+        doc.put("content", paragraphs);
+        return doc;
     }
 
     private Optional<Projects> findExistingProject(String jiraProjectId, String projectKey) {
@@ -476,6 +820,17 @@ public class JiraSyncService {
                 .retrieve()
                 .body(new ParameterizedTypeReference<>() {});
         return body != null ? body : List.of();
+    }
+
+    private Map<String, Object> postForMap(String url, String authHeader, Map<String, Object> payload) {
+        return restClient.post()
+                .uri(java.net.URI.create(url))
+                .header(HttpHeaders.AUTHORIZATION, authHeader)
+                .contentType(MediaType.APPLICATION_JSON)
+                .header(HttpHeaders.ACCEPT, "application/json")
+                .body(payload)
+                .retrieve()
+                .body(new ParameterizedTypeReference<>() {});
     }
 
     private CustomException translateJiraHttpException(HttpStatusCodeException ex, String fallbackMessage) {

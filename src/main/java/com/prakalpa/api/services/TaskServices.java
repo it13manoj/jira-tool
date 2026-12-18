@@ -50,6 +50,9 @@ public class TaskServices implements TasksInfo {
     @Autowired
     private ImagesRepository imagesRepository;
 
+    @Autowired(required = false)
+    private JiraSyncService jiraSyncService;
+
     @Override
     @Transactional
     public Tasks create(Tasks tasks) {
@@ -85,7 +88,11 @@ public class TaskServices implements TasksInfo {
         }
         tasks.setCreatedBy(loggedInUser);
 
-        return taskReposigory.save(tasks);
+        Tasks saved = taskReposigory.save(tasks);
+        if (jiraSyncService != null) {
+            jiraSyncService.pushNewTaskToJira(saved);
+        }
+        return saved;
     }
 
     @Override
@@ -207,7 +214,11 @@ public class TaskServices implements TasksInfo {
             resolved = stageServices.findByName(stage.getStagesName());
         }
         resolved.ifPresent(task::setStages);
-        return taskReposigory.save(task);
+        Tasks updated = taskReposigory.save(task);
+        if (jiraSyncService != null && updated.getStages() != null) {
+            jiraSyncService.pushTaskTransitionToJira(updated, updated.getStages().getStagesName());
+        }
+        return updated;
     }
 
     @Transactional
