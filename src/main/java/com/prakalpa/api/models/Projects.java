@@ -2,6 +2,7 @@ package com.prakalpa.api.models;
 
 import com.fasterxml.jackson.annotation.JsonAlias;
 import jakarta.persistence.*;
+import lombok.AccessLevel;
 import lombok.Data;
 import lombok.Getter;
 import lombok.Setter;
@@ -72,7 +73,17 @@ public class Projects {
     private String jiraSiteUrl;
 
     @Column(name = "synced_from_jira")
-    private boolean syncedFromJira;
+    @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
+    private Boolean syncedFromJira = false;
+
+    public boolean isSyncedFromJira() {
+        return Boolean.TRUE.equals(syncedFromJira);
+    }
+
+    public void setSyncedFromJira(Boolean syncedFromJira) {
+        this.syncedFromJira = Boolean.TRUE.equals(syncedFromJira);
+    }
 
     @Column(name = "last_synced_at")
     private LocalDateTime lastSyncedAt;
