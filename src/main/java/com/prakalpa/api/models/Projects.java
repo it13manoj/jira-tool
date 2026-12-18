@@ -72,6 +72,9 @@ public class Projects {
     @Column(name = "jira_site_url", length = 500)
     private String jiraSiteUrl;
 
+    @Column(name = "avatar_url", length = 500)
+    private String avatarUrl;
+
     @Column(name = "synced_from_jira")
     @Getter(AccessLevel.NONE)
     @Setter(AccessLevel.NONE)

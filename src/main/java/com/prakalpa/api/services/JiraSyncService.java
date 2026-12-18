@@ -202,6 +202,10 @@ public class JiraSyncService {
         project.setProjectKey(remoteProjectKey);
         project.setProjectName(remoteProjectName);
         project.setDescription(remoteDescription);
+        String projectAvatar = extractAvatarUrl(asMap(jiraProject.get("avatarUrls")));
+        if (!isBlank(projectAvatar)) {
+            project.setAvatarUrl(truncate(projectAvatar, 500));
+        }
         project.setProjectTypes(projectType);
         project.setTemplate(template);
         project.setCategories(category);
@@ -387,19 +391,24 @@ public class JiraSyncService {
             if (apiBaseUrl == null) {
                 return;
             }
+            String jiraBodyText = !isBlank(savedComment.getReplyToAuthorName())
+                    && !savedComment.getStatements().trim().toLowerCase().startsWith("replying to ")
+                    ? "Replying to " + savedComment.getReplyToAuthorName() + ":\n" + savedComment.getStatements()
+                    : savedComment.getStatements();
+
             Map<String, Object> createdComment;
             try {
                 createdComment = postForMap(
                         apiBaseUrl + "/rest/api/3/issue/" + task.getJiraIssueKey() + "/comment",
                         creds.authHeader(),
-                        Map.of("body", buildAdfDocument(savedComment.getStatements()))
+                        Map.of("body", buildAdfDocument(jiraBodyText))
                 );
             } catch (HttpStatusCodeException ex) {
                 if (ex.getStatusCode() == HttpStatus.NOT_FOUND) {
                     createdComment = postForMap(
                             apiBaseUrl + "/rest/api/2/issue/" + task.getJiraIssueKey() + "/comment",
                             creds.authHeader(),
-                            Map.of("body", savedComment.getStatements())
+                            Map.of("body", jiraBodyText)
                     );
                 } else {
                     throw ex;
@@ -497,13 +506,48 @@ public class JiraSyncService {
             Comments comment = !isBlank(remoteCommentId)
                     ? commentsRepository.findByJiraCommentId(remoteCommentId).orElseGet(Comments::new)
                     : new Comments();
-            Users author = resolveMatchedUser(asMap(remoteComment.get("author")), fallbackActor);
+            Map<String, Object> authorMap = asMap(remoteComment.get("author"));
+            Users author = resolveMatchedUser(authorMap, fallbackActor);
+            String remoteAuthorName = firstNonBlank(
+                    asString(authorMap.get("displayName")),
+                    asString(authorMap.get("emailAddress")),
+                    author != null ? author.getUsername() : "Jira User"
+            );
+            String remoteAuthorAvatar = extractAvatarUrl(asMap(authorMap.get("avatarUrls")));
 
             comment.setJiraCommentId(remoteCommentId);
             comment.setStatements(statement);
             comment.setTasks(savedTask);
             comment.setProjects(savedTask.getProjects());
             comment.setStatus(true);
+            comment.setAuthorName(truncate(remoteAuthorName, 150));
+            if (!isBlank(remoteAuthorAvatar)) {
+                comment.setAuthorAvatarUrl(truncate(remoteAuthorAvatar, 500));
+            } else if (author != null && !isBlank(author.getAvatarUrl())) {
+                comment.setAuthorAvatarUrl(truncate(author.getAvatarUrl(), 500));
+            }
+
+            String remoteParentId = asString(remoteComment.get("parentId"));
+            if (!isBlank(remoteParentId)) {
+                commentsRepository.findByJiraCommentId(remoteParentId).ifPresent(parent -> {
+                    comment.setParentCommentId(parent.getId());
+                    String parentAuthor = firstNonBlank(
+                            parent.getAuthorName(),
+                            parent.getCreatedBy() != null ? parent.getCreatedBy().getFirstName() : null,
+                            parent.getCreatedBy() != null ? parent.getCreatedBy().getUsername() : null
+                    );
+                    if (!isBlank(parentAuthor)) {
+                        comment.setReplyToAuthorName(truncate(parentAuthor, 150));
+                    }
+                });
+            }
+            if (isBlank(comment.getReplyToAuthorName())) {
+                String parsedReplyTo = extractReplyTargetAuthor(statement);
+                if (!isBlank(parsedReplyTo)) {
+                    comment.setReplyToAuthorName(truncate(parsedReplyTo, 150));
+                }
+            }
+
             if (comment.getAssignTo() == null) {
                 comment.setAssignTo(savedTask.getAssignTo() != null ? savedTask.getAssignTo() : author);
             }
@@ -879,24 +923,31 @@ public class JiraSyncService {
 
     private Users resolveMatchedUser(Map<String, Object> jiraUserMap, Users fallbackUser) {
         if (jiraUserMap != null && !jiraUserMap.isEmpty()) {
+            Users matched = null;
             String email = asString(jiraUserMap.get("emailAddress"));
             if (!isBlank(email)) {
-                Optional<Users> byEmail = userRepository.findFirstByEmail(email)
-                        .or(() -> userRepository.findFirstByUsername(email));
-                if (byEmail.isPresent()) {
-                    return byEmail.get();
+                matched = userRepository.findFirstByEmail(email)
+                        .or(() -> userRepository.findFirstByUsername(email))
+                        .orElse(null);
+            }
+            if (matched == null) {
+                String displayName = asString(jiraUserMap.get("displayName"));
+                if (!isBlank(displayName)) {
+                    matched = userRepository.findFirstByUsername(displayName)
+                            .or(() -> userRepository.findAll().stream()
+                                    .filter(u -> displayName.equalsIgnoreCase(
+                                            ((u.getFirstName() != null ? u.getFirstName() : "") + " " + (u.getLastName() != null ? u.getLastName() : "")).trim()))
+                                    .findFirst())
+                            .orElse(null);
                 }
             }
-            String displayName = asString(jiraUserMap.get("displayName"));
-            if (!isBlank(displayName)) {
-                Optional<Users> byName = userRepository.findFirstByUsername(displayName)
-                        .or(() -> userRepository.findAll().stream()
-                                .filter(u -> displayName.equalsIgnoreCase(
-                                        ((u.getFirstName() != null ? u.getFirstName() : "") + " " + (u.getLastName() != null ? u.getLastName() : "")).trim()))
-                                .findFirst());
-                if (byName.isPresent()) {
-                    return byName.get();
+            if (matched != null) {
+                String avatarUrl = extractAvatarUrl(asMap(jiraUserMap.get("avatarUrls")));
+                if (!isBlank(avatarUrl) && !avatarUrl.equals(matched.getAvatarUrl())) {
+                    matched.setAvatarUrl(truncate(avatarUrl, 500));
+                    matched = userRepository.save(matched);
                 }
+                return matched;
             }
         }
         return fallbackUser;
@@ -1061,16 +1112,22 @@ public class JiraSyncService {
 
     private static void collectAdfText(Object node, StringBuilder sb) {
         if (node instanceof Map<?, ?> map) {
+            String type = asString(map.get("type"));
             Object text = map.get("text");
             if (text != null) {
                 sb.append(text);
+            } else if ("mention".equals(type)) {
+                Map<String, Object> attrs = asMap(map.get("attrs"));
+                String mentionText = asString(attrs.get("text"));
+                if (!isBlank(mentionText)) {
+                    sb.append(mentionText);
+                }
             }
             Object content = map.get("content");
             if (content instanceof List<?> children) {
                 for (Object child : children) {
                     collectAdfText(child, sb);
                 }
-                String type = asString(map.get("type"));
                 if ("paragraph".equals(type) || "heading".equals(type) || "listItem".equals(type)) {
                     sb.append("\n");
                 }
@@ -1080,6 +1137,39 @@ public class JiraSyncService {
                 collectAdfText(item, sb);
             }
         }
+    }
+
+    private static String extractAvatarUrl(Map<String, Object> avatarUrls) {
+        if (avatarUrls == null || avatarUrls.isEmpty()) {
+            return null;
+        }
+        return firstNonBlank(
+                asString(avatarUrls.get("48x48")),
+                asString(avatarUrls.get("32x32")),
+                asString(avatarUrls.get("24x24")),
+                asString(avatarUrls.get("16x16"))
+        );
+    }
+
+    private static String extractReplyTargetAuthor(String statement) {
+        if (isBlank(statement)) {
+            return null;
+        }
+        java.util.regex.Matcher replyMatcher = java.util.regex.Pattern
+                .compile("(?i)^replying to\\s+([^:\\n]+):")
+                .matcher(statement.trim());
+        if (replyMatcher.find()) {
+            return replyMatcher.group(1).trim();
+        }
+        return null;
+    }
+
+    private static String truncate(String value, int maxLength) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.length() > maxLength ? trimmed.substring(0, maxLength) : trimmed;
     }
 
     private static String extractComponentNames(Object componentsObj) {

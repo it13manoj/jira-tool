@@ -26,6 +26,18 @@ public class Comments {
     @Column(name = "jira_comment_id", length = 100)
     private String jiraCommentId;
 
+    @Column(name = "author_name", length = 150)
+    private String authorName;
+
+    @Column(name = "author_avatar_url", length = 500)
+    private String authorAvatarUrl;
+
+    @Column(name = "parent_comment_id")
+    private Long parentCommentId;
+
+    @Column(name = "reply_to_author_name", length = 150)
+    private String replyToAuthorName;
+
     @ManyToOne(fetch = FetchType.EAGER)
     @JoinColumn(name = "project_id")
     private Projects projects;

@@ -40,6 +40,30 @@ public class CommentsServices implements CommentsInfo {
     public void create(Comments comments) {
         Users loggedInUser = authUserService.getLoggedInUser();
         comments.setCreatedBy(loggedInUser);
+        if (comments.getAuthorName() == null || comments.getAuthorName().isBlank()) {
+            String displayName = ((loggedInUser.getFirstName() != null ? loggedInUser.getFirstName() : "")
+                    + " " + (loggedInUser.getLastName() != null ? loggedInUser.getLastName() : "")).trim();
+            comments.setAuthorName(!displayName.isBlank() ? displayName : loggedInUser.getUsername());
+        }
+        if ((comments.getAuthorAvatarUrl() == null || comments.getAuthorAvatarUrl().isBlank())
+                && loggedInUser.getAvatarUrl() != null && !loggedInUser.getAvatarUrl().isBlank()) {
+            comments.setAuthorAvatarUrl(loggedInUser.getAvatarUrl());
+        }
+        if (comments.getParentCommentId() != null
+                && (comments.getReplyToAuthorName() == null || comments.getReplyToAuthorName().isBlank())) {
+            commentsRepository.findById(comments.getParentCommentId()).ifPresent(parent -> {
+                String parentName = parent.getAuthorName();
+                if ((parentName == null || parentName.isBlank()) && parent.getCreatedBy() != null) {
+                    String fn = parent.getCreatedBy().getFirstName() != null ? parent.getCreatedBy().getFirstName() : "";
+                    String ln = parent.getCreatedBy().getLastName() != null ? parent.getCreatedBy().getLastName() : "";
+                    String combined = (fn + " " + ln).trim();
+                    parentName = !combined.isBlank() ? combined : parent.getCreatedBy().getUsername();
+                }
+                if (parentName != null && !parentName.isBlank()) {
+                    comments.setReplyToAuthorName(parentName);
+                }
+            });
+        }
         if (comments.getTasks() != null && comments.getTasks().getId() != null) {
             taskReposigory.findById(comments.getTasks().getId()).ifPresent(task -> {
                 comments.setTasks(task);

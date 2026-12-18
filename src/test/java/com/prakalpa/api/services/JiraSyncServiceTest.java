@@ -81,6 +81,7 @@ class JiraSyncServiceTest {
         when(authUserService.getLoggedInUser()).thenReturn(manager);
         when(gitTokenStorageService.getJiraConfig(1L)).thenReturn(Map.of());
         when(userRepository.findFirstByEmail("lead@company.com")).thenReturn(Optional.of(lead));
+        when(userRepository.save(any(Users.class))).thenAnswer(inv -> inv.getArgument(0));
         when(userRepository.findFirstByEmail("dev@company.com")).thenReturn(Optional.empty());
         when(userRepository.findFirstByUsername("dev@company.com")).thenReturn(Optional.empty());
         when(userRepository.findFirstByUsername("Dev User")).thenReturn(Optional.empty());
@@ -147,10 +148,18 @@ class JiraSyncServiceTest {
             return t;
         });
 
-        when(commentsRepository.findByJiraCommentId("30001")).thenReturn(Optional.empty());
+        Comments parentComment = new Comments();
+        parentComment.setId(200L);
+        parentComment.setJiraCommentId("30001");
+        parentComment.setAuthorName("Lead User");
+
+        when(commentsRepository.findByJiraCommentId("30001")).thenReturn(Optional.empty()).thenReturn(Optional.of(parentComment));
+        when(commentsRepository.findByJiraCommentId("30002")).thenReturn(Optional.empty());
         when(commentsRepository.save(any(Comments.class))).thenAnswer(inv -> {
             Comments c = inv.getArgument(0);
-            c.setId(200L);
+            if (c.getId() == null) {
+                c.setId("30001".equals(c.getJiraCommentId()) ? 200L : 201L);
+            }
             return c;
         });
 
@@ -163,8 +172,13 @@ class JiraSyncServiceTest {
                           "description": "Core payment APIs",
                           "projectTypeKey": "software",
                           "style": "classic",
+                          "avatarUrls": { "48x48": "https://acme.atlassian.net/avatar/proj-48.png" },
                           "projectCategory": { "name": "FinTech" },
-                          "lead": { "emailAddress": "lead@company.com", "displayName": "Lead User" }
+                          "lead": {
+                            "emailAddress": "lead@company.com",
+                            "displayName": "Lead User",
+                            "avatarUrls": { "48x48": "https://acme.atlassian.net/avatar/lead-48.png" }
+                          }
                         }
                         """, MediaType.APPLICATION_JSON));
 
@@ -223,7 +237,25 @@ class JiraSyncServiceTest {
                                   { "type": "paragraph", "content": [ { "type": "text", "text": "Synced from Jira comment" } ] }
                                 ]
                               },
-                              "author": { "emailAddress": "lead@company.com", "displayName": "Lead User" }
+                              "author": {
+                                "emailAddress": "lead@company.com",
+                                "displayName": "Lead User",
+                                "avatarUrls": { "48x48": "https://acme.atlassian.net/avatar/lead-48.png" }
+                              }
+                            },
+                            {
+                              "id": "30002",
+                              "parentId": "30001",
+                              "body": {
+                                "type": "doc",
+                                "content": [
+                                  { "type": "paragraph", "content": [ { "type": "text", "text": "Acknowledged, fixing now" } ] }
+                                ]
+                              },
+                              "author": {
+                                "displayName": "Dev User",
+                                "avatarUrls": { "48x48": "https://acme.atlassian.net/avatar/dev-48.png" }
+                              }
                             }
                           ]
                         }
@@ -240,14 +272,25 @@ class JiraSyncServiceTest {
         verify(gitTokenStorageService).saveJiraConfig(1L, "https://acme.atlassian.net", "manager@company.com", "atlassian-secret");
         assertEquals(1, result.get("syncedTasksCount"));
         assertEquals(1, result.get("createdTasksCount"));
-        assertEquals(1, result.get("commentsSyncedCount"));
+        assertEquals(2, result.get("commentsSyncedCount"));
         assertEquals(2, result.get("stagesSynced"));
-        verify(commentsRepository).save(any(Comments.class));
+        verify(commentsRepository, times(2)).save(argThat(c -> {
+            if ("30002".equals(c.getJiraCommentId())) {
+                return "Dev User".equals(c.getAuthorName())
+                        && "https://acme.atlassian.net/avatar/dev-48.png".equals(c.getAuthorAvatarUrl())
+                        && Long.valueOf(200L).equals(c.getParentCommentId())
+                        && "Lead User".equals(c.getReplyToAuthorName());
+            }
+            return "Lead User".equals(c.getAuthorName())
+                    && "https://acme.atlassian.net/avatar/lead-48.png".equals(c.getAuthorAvatarUrl());
+        }));
 
         Projects syncedProject = (Projects) result.get("project");
         assertEquals("Payments Portal", syncedProject.getProjectName());
         assertEquals("PAY", syncedProject.getProjectKey());
         assertEquals("10001", syncedProject.getJiraProjectId());
+        assertEquals("https://acme.atlassian.net/avatar/proj-48.png", syncedProject.getAvatarUrl());
+        assertEquals("https://acme.atlassian.net/avatar/lead-48.png", lead.getAvatarUrl());
         assertTrue(syncedProject.isSyncedFromJira());
         assertEquals(lead, syncedProject.getLeads());
     }
