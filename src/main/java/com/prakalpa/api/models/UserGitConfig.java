@@ -47,4 +47,11 @@ public class UserGitConfig {
 
     private String bitbucketAuthType;
 
+    private String jiraSiteUrl;
+
+    private String jiraEmail;
+
+    @Column(length = 2000)
+    private String encryptedJiraApiToken;
+
 }

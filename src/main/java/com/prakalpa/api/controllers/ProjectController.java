@@ -2,7 +2,9 @@ package com.prakalpa.api.controllers;
 
 import com.prakalpa.api.config.RoleConstants;
 import com.prakalpa.api.models.Projects;
+import com.prakalpa.api.services.JiraSyncService;
 import com.prakalpa.api.services.ProjectsServices;
+import com.prakalpa.api.utils.CustomException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -18,6 +20,9 @@ import java.util.Map;
 public class ProjectController {
     @Autowired
     private ProjectsServices projectsServices;
+
+    @Autowired
+    private JiraSyncService jiraSyncService;
 
     @PreAuthorize(RoleConstants.HAS_MANAGER_ACCESS)
     @PostMapping(path = "/create")
@@ -60,5 +65,39 @@ public class ProjectController {
     public ResponseEntity<?> find(Authentication authentication) {
         List<Projects> projects = projectsServices.findVisibleProjects(authentication);
         return ResponseEntity.ok(projects);
+    }
+
+    @PreAuthorize(RoleConstants.HAS_MANAGER_ACCESS)
+    @GetMapping(path = "/jira-config")
+    public ResponseEntity<?> getJiraConfig() {
+        return ResponseEntity.ok(jiraSyncService.getSavedJiraConfigForCurrentUser());
+    }
+
+    @PreAuthorize(RoleConstants.HAS_MANAGER_ACCESS)
+    @PostMapping(path = "/sync-jira")
+    public ResponseEntity<?> syncFromJira(@RequestBody Map<String, Object> body) {
+        try {
+            return ResponseEntity.ok(jiraSyncService.syncProject(body));
+        } catch (CustomException ex) {
+            return ResponseEntity.status(ex.getStatus()).body(Map.of("message", ex.getMessage()));
+        } catch (Exception ex) {
+            return ResponseEntity.status(HttpStatus.BAD_GATEWAY)
+                    .body(Map.of("message", "Failed to sync project from Jira: " + ex.getMessage()));
+        }
+    }
+
+    @PreAuthorize(RoleConstants.HAS_MANAGER_ACCESS)
+    @PostMapping(path = "/{id}/sync-jira")
+    public ResponseEntity<?> resyncFromJira(
+            @PathVariable("id") Long id,
+            @RequestBody(required = false) Map<String, Object> body) {
+        try {
+            return ResponseEntity.ok(jiraSyncService.syncExistingProject(id, body));
+        } catch (CustomException ex) {
+            return ResponseEntity.status(ex.getStatus()).body(Map.of("message", ex.getMessage()));
+        } catch (Exception ex) {
+            return ResponseEntity.status(HttpStatus.BAD_GATEWAY)
+                    .body(Map.of("message", "Failed to sync project from Jira: " + ex.getMessage()));
+        }
     }
 }

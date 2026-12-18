@@ -15,4 +15,8 @@ public interface ProjectRepository extends JpaRepository<Projects, Long> {
     List<Projects> findByLeads(Users leads);
 
     List<Projects> findByCreatedBy(Users createdBy);
+
+    Optional<Projects> findByJiraProjectId(String jiraProjectId);
+
+    Optional<Projects> findByProjectKey(String projectKey);
 }

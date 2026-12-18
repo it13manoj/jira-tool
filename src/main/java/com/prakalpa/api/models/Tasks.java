@@ -26,8 +26,14 @@ public class Tasks {
     @JsonAlias("Summary")
     private String Summary;
 
-    @Column(name = "description")
+    @Column(name = "description", columnDefinition = "TEXT")
     private String description;
+
+    @Column(name = "jira_issue_id", length = 100)
+    private String jiraIssueId;
+
+    @Column(name = "jira_issue_key", length = 50)
+    private String jiraIssueKey;
 
     @Column(name = "due_date")
     private Date dueDate;

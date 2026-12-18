@@ -1,0 +1,672 @@
+package com.prakalpa.api.services;
+
+import com.prakalpa.api.models.*;
+import com.prakalpa.api.repository.*;
+import com.prakalpa.api.utils.CustomException;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.ParameterizedTypeReference;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.client.HttpStatusCodeException;
+import org.springframework.web.client.RestClient;
+
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.sql.Date;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.*;
+import java.util.stream.Collectors;
+
+@Service
+public class JiraSyncService {
+
+    @Autowired
+    private ProjectRepository projectRepository;
+
+    @Autowired
+    private TaskReposigory taskReposigory;
+
+    @Autowired
+    private CategoriesRepository categoriesRepository;
+
+    @Autowired
+    private ProjectTypeRepository projectTypeRepository;
+
+    @Autowired
+    private TemplateRepository templateRepository;
+
+    @Autowired
+    private StagesRepository stagesRepository;
+
+    @Autowired
+    private PriorityRepository priorityRepository;
+
+    @Autowired
+    private PermissionRepository permissionRepository;
+
+    @Autowired
+    private UserRepository userRepository;
+
+    @Autowired
+    private AuthUserService authUserService;
+
+    @Autowired
+    private GitTokenStorageService gitTokenStorageService;
+
+    @Value("${JIRA_BASE_URL:}")
+    private String defaultJiraBaseUrl;
+
+    @Value("${JIRA_EMAIL:}")
+    private String defaultJiraEmail;
+
+    @Value("${JIRA_API_TOKEN:}")
+    private String defaultJiraApiToken;
+
+    private RestClient restClient = RestClient.create();
+
+    void setRestClient(RestClient restClient) {
+        this.restClient = restClient;
+    }
+
+    public Map<String, Object> getSavedJiraConfigForCurrentUser() {
+        Long userId = authUserService.getLoggedInUserId();
+        Map<String, Object> saved = gitTokenStorageService.getJiraConfig(userId);
+        String siteUrl = firstNonBlank(asString(saved.get("jiraSiteUrl")), defaultJiraBaseUrl);
+        String email = firstNonBlank(asString(saved.get("jiraEmail")), defaultJiraEmail);
+        boolean hasToken = Boolean.TRUE.equals(saved.get("hasJiraApiToken")) || !isBlank(defaultJiraApiToken);
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("jiraSiteUrl", siteUrl != null ? siteUrl : "");
+        result.put("jiraEmail", email != null ? email : "");
+        result.put("hasApiToken", hasToken);
+        return result;
+    }
+
+    @Transactional
+    public Map<String, Object> syncExistingProject(Long localProjectId, Map<String, Object> overrides) {
+        Projects existing = projectRepository.findById(localProjectId)
+                .orElseThrow(() -> new CustomException("Project not found"));
+        Map<String, Object> payload = new LinkedHashMap<>();
+        if (overrides != null) {
+            payload.putAll(overrides);
+        }
+        if (isBlank(asString(payload.get("jiraProjectId"))) && isBlank(asString(payload.get("projectId")))) {
+            String linkedId = firstNonBlank(existing.getJiraProjectId(), existing.getProjectKey());
+            if (isBlank(linkedId)) {
+                throw new CustomException("This project is not linked to a Jira project ID yet.");
+            }
+            payload.put("jiraProjectId", linkedId);
+        }
+        if (isBlank(asString(payload.get("jiraSiteUrl"))) && !isBlank(existing.getJiraSiteUrl())) {
+            payload.put("jiraSiteUrl", existing.getJiraSiteUrl());
+        }
+        return syncProject(payload);
+    }
+
+    @Transactional
+    public Map<String, Object> syncProject(Map<String, Object> request) {
+        if (request == null) {
+            throw new CustomException("Sync payload is required");
+        }
+
+        String jiraProjectIdInput = firstNonBlank(
+                asString(request.get("jiraProjectId")),
+                asString(request.get("projectId")),
+                asString(request.get("projectKey"))
+        );
+        if (isBlank(jiraProjectIdInput)) {
+            throw new CustomException("Jira Project ID or Key is required");
+        }
+
+        Users currentManager = authUserService.getLoggedInUser();
+        Long currentUserId = currentManager != null ? currentManager.getId() : null;
+        Map<String, Object> savedConfig = gitTokenStorageService.getJiraConfig(currentUserId);
+
+        String siteUrl = normalizeSiteUrl(firstNonBlank(
+                asString(request.get("jiraSiteUrl")),
+                asString(request.get("siteUrl")),
+                asString(savedConfig.get("jiraSiteUrl")),
+                defaultJiraBaseUrl
+        ));
+        if (isBlank(siteUrl)) {
+            throw new CustomException("Jira Site URL is required (e.g. https://your-team.atlassian.net)");
+        }
+
+        String jiraEmail = firstNonBlank(
+                asString(request.get("jiraEmail")),
+                asString(request.get("email")),
+                asString(savedConfig.get("jiraEmail")),
+                defaultJiraEmail
+        );
+        String jiraApiToken = firstNonBlank(
+                asString(request.get("jiraApiToken")),
+                asString(request.get("apiToken")),
+                asString(savedConfig.get("jiraApiToken")),
+                defaultJiraApiToken
+        );
+        if (isBlank(jiraApiToken)) {
+            throw new CustomException("Jira API Token is required");
+        }
+
+        String authHeader = buildAuthorizationHeader(jiraEmail, jiraApiToken);
+        String encodedProject = URLEncoder.encode(jiraProjectIdInput.trim(), StandardCharsets.UTF_8);
+
+        Map<String, Object> jiraProject = fetchJiraProject(siteUrl, encodedProject, authHeader);
+        if (jiraProject == null || jiraProject.isEmpty()) {
+            throw new CustomException("Jira project not found: " + jiraProjectIdInput);
+        }
+
+        // Persist valid Jira connection credentials for this manager so re-syncs work seamlessly
+        if (currentUserId != null) {
+            gitTokenStorageService.saveJiraConfig(currentUserId, siteUrl, jiraEmail, jiraApiToken);
+        }
+
+        String remoteProjectId = firstNonBlank(asString(jiraProject.get("id")), jiraProjectIdInput);
+        String remoteProjectKey = normalizeProjectKey(firstNonBlank(asString(jiraProject.get("key")), remoteProjectId));
+        String remoteProjectName = firstNonBlank(asString(jiraProject.get("name")), remoteProjectKey);
+        String remoteDescription = extractPlainText(jiraProject.get("description"));
+
+        Long requestedLeadId = parseLong(request.get("leadUserId") != null ? request.get("leadUserId") : request.get("leadId"));
+        Users projectLead = resolveProjectLead(requestedLeadId, asMap(jiraProject.get("lead")), currentManager);
+
+        Categories category = resolveOrCreateCategory(extractNestedName(asMap(jiraProject.get("projectCategory")), "name"), currentManager);
+        ProjectTypes projectType = resolveOrCreateProjectType(asString(jiraProject.get("projectTypeKey")), currentManager);
+        Template template = resolveOrCreateTemplate(asString(jiraProject.get("style")), currentManager);
+        List<Stages> syncedStages = syncProjectStatuses(siteUrl, encodedProject, authHeader, currentManager);
+        Stages defaultStage = syncedStages.isEmpty()
+                ? resolveOrCreateStage("To Do", true, currentManager)
+                : syncedStages.get(0);
+
+        Projects project = findExistingProject(remoteProjectId, remoteProjectKey).orElseGet(Projects::new);
+        project.setJiraProjectId(remoteProjectId);
+        project.setJiraSiteUrl(siteUrl);
+        project.setProjectKey(remoteProjectKey);
+        project.setProjectName(remoteProjectName);
+        project.setDescription(remoteDescription);
+        project.setProjectTypes(projectType);
+        project.setTemplate(template);
+        project.setCategories(category);
+        project.setStages(defaultStage);
+        project.setLeads(projectLead);
+        project.setAssignee(projectLead != null ? projectLead.getUsername() : "Unassigned");
+        project.setSyncedFromJira(true);
+        project.setLastSyncedAt(LocalDateTime.now());
+        if (project.getCreatedBy() == null) {
+            project.setCreatedBy(currentManager);
+        }
+        if (project.getStatus() == null) {
+            project.setStatus(1L);
+        }
+
+        Projects savedProject = projectRepository.save(project);
+
+        List<Map<String, Object>> remoteIssues = fetchProjectIssues(siteUrl, remoteProjectKey, authHeader);
+        Permissions defaultPermission = resolveOrCreateDefaultPermission(currentManager);
+
+        int createdTasks = 0;
+        int updatedTasks = 0;
+        for (Map<String, Object> issue : remoteIssues) {
+            String remoteIssueId = asString(issue.get("id"));
+            String remoteIssueKey = asString(issue.get("key"));
+            Map<String, Object> fields = asMap(issue.get("fields"));
+            if (fields.isEmpty()) {
+                continue;
+            }
+
+            Optional<Tasks> existingTaskOpt = findExistingTask(remoteIssueId, remoteIssueKey);
+            boolean isNew = existingTaskOpt.isEmpty();
+            Tasks task = existingTaskOpt.orElseGet(Tasks::new);
+
+            String summary = firstNonBlank(asString(fields.get("summary")), remoteIssueKey, "Jira Issue");
+            String description = extractPlainText(fields.get("description"));
+            String statusName = extractNestedName(asMap(fields.get("status")), "name");
+            String priorityName = extractNestedName(asMap(fields.get("priority")), "name");
+            Users assigneeUser = resolveMatchedUser(asMap(fields.get("assignee")), projectLead != null ? projectLead : currentManager);
+            Date dueDate = parseSqlDate(asString(fields.get("duedate")));
+            String components = extractComponentNames(fields.get("components"));
+            long storyPoint = parseStoryPoints(fields.get("customfield_10016"));
+
+            task.setProjects(savedProject);
+            task.setJiraIssueId(remoteIssueId);
+            task.setJiraIssueKey(remoteIssueKey);
+            task.setSummary(summary);
+            task.setDescription(description);
+            task.setStages(resolveOrCreateStage(firstNonBlank(statusName, "To Do"), true, currentManager));
+            task.setPriority(resolveOrCreatePriority(firstNonBlank(priorityName, "Medium"), currentManager));
+            task.setAssignTo(assigneeUser);
+            task.setPermissions(defaultPermission);
+            task.setDueDate(dueDate);
+            task.setComponents(components);
+            task.setStoryPoint(storyPoint);
+            task.setEnvironment("Jira Sync");
+            task.setStatus(true);
+            if (task.getCreatedBy() == null) {
+                task.setCreatedBy(currentManager);
+            }
+
+            taskReposigory.save(task);
+            if (isNew) {
+                createdTasks++;
+            } else {
+                updatedTasks++;
+            }
+        }
+
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("message", "Synced project \"" + savedProject.getProjectName() + "\" (" + savedProject.getProjectKey() + ") from Jira");
+        response.put("project", savedProject);
+        response.put("syncedTasksCount", createdTasks + updatedTasks);
+        response.put("createdTasksCount", createdTasks);
+        response.put("updatedTasksCount", updatedTasks);
+        response.put("stagesSynced", syncedStages.size());
+        return response;
+    }
+
+    private Optional<Projects> findExistingProject(String jiraProjectId, String projectKey) {
+        if (!isBlank(jiraProjectId)) {
+            Optional<Projects> byJiraId = projectRepository.findByJiraProjectId(jiraProjectId);
+            if (byJiraId.isPresent()) {
+                return byJiraId;
+            }
+        }
+        if (!isBlank(projectKey)) {
+            return projectRepository.findByProjectKey(projectKey);
+        }
+        return Optional.empty();
+    }
+
+    private Optional<Tasks> findExistingTask(String jiraIssueId, String jiraIssueKey) {
+        if (!isBlank(jiraIssueId)) {
+            Optional<Tasks> byId = taskReposigory.findByJiraIssueId(jiraIssueId);
+            if (byId.isPresent()) {
+                return byId;
+            }
+        }
+        if (!isBlank(jiraIssueKey)) {
+            return taskReposigory.findByJiraIssueKey(jiraIssueKey);
+        }
+        return Optional.empty();
+    }
+
+    private Map<String, Object> fetchJiraProject(String siteUrl, String encodedProject, String authHeader) {
+        try {
+            return getForMap(siteUrl + "/rest/api/3/project/" + encodedProject, authHeader);
+        } catch (HttpStatusCodeException ex) {
+            if (ex.getStatusCode() == HttpStatus.NOT_FOUND) {
+                try {
+                    return getForMap(siteUrl + "/rest/api/2/project/" + encodedProject, authHeader);
+                } catch (HttpStatusCodeException inner) {
+                    throw translateJiraHttpException(inner, "Project not found in Jira");
+                }
+            }
+            throw translateJiraHttpException(ex, "Failed to fetch project from Jira");
+        }
+    }
+
+    private List<Stages> syncProjectStatuses(String siteUrl, String encodedProject, String authHeader, Users actor) {
+        List<Stages> result = new ArrayList<>();
+        List<Map<String, Object>> issueTypeStatuses;
+        try {
+            issueTypeStatuses = getForList(siteUrl + "/rest/api/3/project/" + encodedProject + "/statuses", authHeader);
+        } catch (HttpStatusCodeException ex) {
+            try {
+                issueTypeStatuses = getForList(siteUrl + "/rest/api/2/project/" + encodedProject + "/statuses", authHeader);
+            } catch (Exception ignored) {
+                return result;
+            }
+        } catch (Exception ignored) {
+            return result;
+        }
+
+        Set<String> seenNames = new LinkedHashSet<>();
+        for (Map<String, Object> issueTypeEntry : issueTypeStatuses) {
+            Object rawStatuses = issueTypeEntry.get("statuses");
+            if (!(rawStatuses instanceof List<?> statusList)) {
+                continue;
+            }
+            for (Object item : statusList) {
+                Map<String, Object> statusMap = asMap(item);
+                String name = asString(statusMap.get("name"));
+                if (!isBlank(name) && seenNames.add(name.trim().toLowerCase())) {
+                    result.add(resolveOrCreateStage(name.trim(), true, actor));
+                }
+            }
+        }
+        return result;
+    }
+
+    private List<Map<String, Object>> fetchProjectIssues(String siteUrl, String projectKey, String authHeader) {
+        String jql = URLEncoder.encode("project = \"" + projectKey + "\" ORDER BY updated DESC", StandardCharsets.UTF_8);
+        String fields = "summary,description,status,priority,assignee,reporter,duedate,components,customfield_10016";
+
+        List<String> candidateUrls = List.of(
+                siteUrl + "/rest/api/3/search/jql?jql=" + jql + "&maxResults=50&fields=" + fields,
+                siteUrl + "/rest/api/3/search?jql=" + jql + "&maxResults=50&fields=" + fields,
+                siteUrl + "/rest/api/2/search?jql=" + jql + "&maxResults=50&fields=" + fields
+        );
+
+        for (String url : candidateUrls) {
+            try {
+                Map<String, Object> body = getForMap(url, authHeader);
+                Object rawIssues = body != null ? body.get("issues") : null;
+                if (rawIssues instanceof List<?> list) {
+                    return list.stream()
+                            .map(JiraSyncService::asMap)
+                            .filter(m -> !m.isEmpty())
+                            .toList();
+                }
+                return List.of();
+            } catch (HttpStatusCodeException ex) {
+                if (ex.getStatusCode() == HttpStatus.NOT_FOUND || ex.getStatusCode() == HttpStatus.GONE) {
+                    continue;
+                }
+                throw translateJiraHttpException(ex, "Failed to fetch issues from Jira");
+            }
+        }
+        return List.of();
+    }
+
+    private Map<String, Object> getForMap(String url, String authHeader) {
+        return restClient.get()
+                .uri(url)
+                .header(HttpHeaders.AUTHORIZATION, authHeader)
+                .header(HttpHeaders.ACCEPT, "application/json")
+                .retrieve()
+                .body(new ParameterizedTypeReference<>() {});
+    }
+
+    private List<Map<String, Object>> getForList(String url, String authHeader) {
+        List<Map<String, Object>> body = restClient.get()
+                .uri(url)
+                .header(HttpHeaders.AUTHORIZATION, authHeader)
+                .header(HttpHeaders.ACCEPT, "application/json")
+                .retrieve()
+                .body(new ParameterizedTypeReference<>() {});
+        return body != null ? body : List.of();
+    }
+
+    private CustomException translateJiraHttpException(HttpStatusCodeException ex, String fallbackMessage) {
+        int code = ex.getStatusCode().value();
+        if (code == 401 || code == 403) {
+            return new CustomException("Jira authentication failed (" + code + "). Check your Jira email and API token.");
+        }
+        if (code == 404) {
+            return new CustomException("Jira project was not found (404). Verify the Jira Project ID / Key and Site URL.");
+        }
+        return new CustomException(fallbackMessage + " (HTTP " + code + ")");
+    }
+
+    private Users resolveProjectLead(Long requestedLeadId, Map<String, Object> jiraLeadMap, Users fallbackManager) {
+        if (requestedLeadId != null) {
+            return userRepository.findById(requestedLeadId)
+                    .orElseThrow(() -> new CustomException("Selected Team Lead user not found"));
+        }
+        Users matched = resolveMatchedUser(jiraLeadMap, null);
+        if (matched != null) {
+            return matched;
+        }
+        return userRepository.findAll().stream()
+                .filter(u -> u.getRoles() != null && u.getRoles().getRoleName() != null
+                        && u.getRoles().getRoleName().toUpperCase().contains("LEAD"))
+                .findFirst()
+                .orElse(fallbackManager);
+    }
+
+    private Users resolveMatchedUser(Map<String, Object> jiraUserMap, Users fallbackUser) {
+        if (jiraUserMap != null && !jiraUserMap.isEmpty()) {
+            String email = asString(jiraUserMap.get("emailAddress"));
+            if (!isBlank(email)) {
+                Optional<Users> byEmail = userRepository.findFirstByEmail(email)
+                        .or(() -> userRepository.findFirstByUsername(email));
+                if (byEmail.isPresent()) {
+                    return byEmail.get();
+                }
+            }
+            String displayName = asString(jiraUserMap.get("displayName"));
+            if (!isBlank(displayName)) {
+                Optional<Users> byName = userRepository.findFirstByUsername(displayName)
+                        .or(() -> userRepository.findAll().stream()
+                                .filter(u -> displayName.equalsIgnoreCase(
+                                        ((u.getFirstName() != null ? u.getFirstName() : "") + " " + (u.getLastName() != null ? u.getLastName() : "")).trim()))
+                                .findFirst());
+                if (byName.isPresent()) {
+                    return byName.get();
+                }
+            }
+        }
+        return fallbackUser;
+    }
+
+    private Categories resolveOrCreateCategory(String rawName, Users actor) {
+        String name = firstNonBlank(rawName, "Jira Synced");
+        return categoriesRepository.findAll().stream()
+                .filter(c -> c.getCategoryName() != null && c.getCategoryName().equalsIgnoreCase(name))
+                .findFirst()
+                .orElseGet(() -> {
+                    Categories category = new Categories();
+                    category.setCategoryName(name);
+                    category.setCreatedBy(actor);
+                    return categoriesRepository.save(category);
+                });
+    }
+
+    private ProjectTypes resolveOrCreateProjectType(String rawName, Users actor) {
+        String name = capitalize(firstNonBlank(rawName, "Software"));
+        return projectTypeRepository.findAll().stream()
+                .filter(t -> t.getTypeName() != null && t.getTypeName().equalsIgnoreCase(name))
+                .findFirst()
+                .orElseGet(() -> {
+                    ProjectTypes type = new ProjectTypes();
+                    type.setTypeName(name);
+                    type.setCreatedBy(actor);
+                    return projectTypeRepository.save(type);
+                });
+    }
+
+    private Template resolveOrCreateTemplate(String rawStyle, Users actor) {
+        String name = "classic".equalsIgnoreCase(rawStyle) ? "Scrum" : capitalize(firstNonBlank(rawStyle, "Kanban"));
+        return templateRepository.findAll().stream()
+                .filter(t -> t.getTemplateName() != null && t.getTemplateName().equalsIgnoreCase(name))
+                .findFirst()
+                .orElseGet(() -> templateRepository.findAll().stream().findFirst().orElseGet(() -> {
+                    Template template = new Template();
+                    template.setTemplateName(name);
+                    template.setCreatedBy(actor);
+                    return templateRepository.save(template);
+                }));
+    }
+
+    private Stages resolveOrCreateStage(String name, boolean workflowStage, Users actor) {
+        return stagesRepository.findAll().stream()
+                .filter(s -> s.getStagesName() != null && s.getStagesName().equalsIgnoreCase(name))
+                .findFirst()
+                .orElseGet(() -> {
+                    Stages stage = new Stages();
+                    stage.setStagesName(name);
+                    stage.setTypes(workflowStage);
+                    stage.setStatus(true);
+                    stage.setCreatedBy(actor);
+                    return stagesRepository.save(stage);
+                });
+    }
+
+    private Priority resolveOrCreatePriority(String name, Users actor) {
+        return priorityRepository.findAll().stream()
+                .filter(p -> p.getPriority() != null && p.getPriority().equalsIgnoreCase(name))
+                .findFirst()
+                .orElseGet(() -> {
+                    Priority priority = new Priority();
+                    priority.setPriority(name);
+                    priority.setCreatedBy(actor);
+                    return priorityRepository.save(priority);
+                });
+    }
+
+    private Permissions resolveOrCreateDefaultPermission(Users actor) {
+        return permissionRepository.findAll().stream()
+                .findFirst()
+                .orElseGet(() -> {
+                    Permissions permission = new Permissions();
+                    permission.setPermissions("DEFAULT");
+                    permission.setCreatedBy(actor);
+                    return permissionRepository.save(permission);
+                });
+    }
+
+    private static String buildAuthorizationHeader(String email, String apiToken) {
+        if (!isBlank(email)) {
+            String raw = email.trim() + ":" + apiToken.trim();
+            return "Basic " + Base64.getEncoder().encodeToString(raw.getBytes(StandardCharsets.UTF_8));
+        }
+        return "Bearer " + apiToken.trim();
+    }
+
+    private static String normalizeSiteUrl(String url) {
+        if (isBlank(url)) {
+            return null;
+        }
+        String trimmed = url.trim();
+        if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) {
+            trimmed = "https://" + trimmed;
+        }
+        while (trimmed.endsWith("/")) {
+            trimmed = trimmed.substring(0, trimmed.length() - 1);
+        }
+        return trimmed;
+    }
+
+    private static String normalizeProjectKey(String rawKey) {
+        if (isBlank(rawKey)) {
+            return "JIRA";
+        }
+        String cleaned = rawKey.trim().toUpperCase().replaceAll("[^A-Z0-9]", "");
+        if (cleaned.length() > 10) {
+            return cleaned.substring(0, 10);
+        }
+        return cleaned.isEmpty() ? "JIRA" : cleaned;
+    }
+
+    private static String extractPlainText(Object descriptionObj) {
+        if (descriptionObj == null) {
+            return "";
+        }
+        if (descriptionObj instanceof String str) {
+            return str.trim();
+        }
+        StringBuilder sb = new StringBuilder();
+        collectAdfText(descriptionObj, sb);
+        return sb.toString().trim();
+    }
+
+    private static void collectAdfText(Object node, StringBuilder sb) {
+        if (node instanceof Map<?, ?> map) {
+            Object text = map.get("text");
+            if (text != null) {
+                sb.append(text);
+            }
+            Object content = map.get("content");
+            if (content instanceof List<?> children) {
+                for (Object child : children) {
+                    collectAdfText(child, sb);
+                }
+                String type = asString(map.get("type"));
+                if ("paragraph".equals(type) || "heading".equals(type) || "listItem".equals(type)) {
+                    sb.append("\n");
+                }
+            }
+        } else if (node instanceof List<?> list) {
+            for (Object item : list) {
+                collectAdfText(item, sb);
+            }
+        }
+    }
+
+    private static String extractComponentNames(Object componentsObj) {
+        if (!(componentsObj instanceof List<?> list) || list.isEmpty()) {
+            return "";
+        }
+        return list.stream()
+                .map(JiraSyncService::asMap)
+                .map(m -> asString(m.get("name")))
+                .filter(name -> !isBlank(name))
+                .collect(Collectors.joining(", "));
+    }
+
+    private static long parseStoryPoints(Object value) {
+        if (value instanceof Number num) {
+            return Math.round(num.doubleValue());
+        }
+        if (value != null) {
+            try {
+                return Math.round(Double.parseDouble(String.valueOf(value).trim()));
+            } catch (NumberFormatException ignored) {
+                return 0L;
+            }
+        }
+        return 0L;
+    }
+
+    private static Date parseSqlDate(String dateStr) {
+        if (isBlank(dateStr)) {
+            return null;
+        }
+        try {
+            return Date.valueOf(LocalDate.parse(dateStr.trim().substring(0, 10)));
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static Long parseLong(Object value) {
+        if (value == null) {
+            return null;
+        }
+        try {
+            String str = String.valueOf(value).trim();
+            return str.isEmpty() ? null : Long.parseLong(str);
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
+    }
+
+    private static String extractNestedName(Map<String, Object> map, String key) {
+        return map != null ? asString(map.get(key)) : null;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> asMap(Object obj) {
+        if (obj instanceof Map<?, ?> map) {
+            return (Map<String, Object>) map;
+        }
+        return Collections.emptyMap();
+    }
+
+    private static String asString(Object obj) {
+        return obj != null ? String.valueOf(obj).trim() : null;
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
+    }
+
+    private static String firstNonBlank(String... values) {
+        for (String val : values) {
+            if (!isBlank(val)) {
+                return val.trim();
+            }
+        }
+        return null;
+    }
+
+    private static String capitalize(String value) {
+        if (isBlank(value)) {
+            return value;
+        }
+        String lower = value.trim().toLowerCase();
+        return Character.toUpperCase(lower.charAt(0)) + lower.substring(1);
+    }
+}

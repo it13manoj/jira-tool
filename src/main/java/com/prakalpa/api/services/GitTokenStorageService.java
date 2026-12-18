@@ -138,7 +138,42 @@ public class GitTokenStorageService {
         configMap.put("bitbucketHostUrl", nonNull(entity.getBitbucketHostUrl()));
         configMap.put("bitbucketRepoPath", nonNull(entity.getBitbucketRepoPath()));
         configMap.put("bitbucketAuthType", nonNull(entity.getBitbucketAuthType()));
+        String decryptedJiraToken = decrypt(entity.getEncryptedJiraApiToken());
+        configMap.put("jiraSiteUrl", nonNull(entity.getJiraSiteUrl()));
+        configMap.put("jiraEmail", nonNull(entity.getJiraEmail()));
+        configMap.put("hasJiraApiToken", !decryptedJiraToken.isBlank());
         return configMap;
+    }
+
+    public UserGitConfig saveJiraConfig(Long userId, String siteUrl, String email, String apiToken) {
+        UserGitConfig config = getOrInitConfig(userId);
+        if (!isBlank(siteUrl)) {
+            config.setJiraSiteUrl(siteUrl.trim());
+        }
+        if (!isBlank(email)) {
+            config.setJiraEmail(email.trim());
+        }
+        if (!isBlank(apiToken)) {
+            config.setEncryptedJiraApiToken(encrypt(apiToken.trim()));
+        }
+        return configRepository.save(config);
+    }
+
+    public Map<String, Object> getJiraConfig(Long userId) {
+        if (userId == null) {
+            return Map.of("jiraSiteUrl", "", "jiraEmail", "", "hasJiraApiToken", false, "jiraApiToken", "");
+        }
+        return configRepository.findByUserId(userId)
+                .map(entity -> {
+                    String token = decrypt(entity.getEncryptedJiraApiToken());
+                    Map<String, Object> map = new LinkedHashMap<>();
+                    map.put("jiraSiteUrl", nonNull(entity.getJiraSiteUrl()));
+                    map.put("jiraEmail", nonNull(entity.getJiraEmail()));
+                    map.put("hasJiraApiToken", !token.isBlank());
+                    map.put("jiraApiToken", token);
+                    return map;
+                })
+                .orElseGet(() -> Map.of("jiraSiteUrl", "", "jiraEmail", "", "hasJiraApiToken", false, "jiraApiToken", ""));
     }
 
     private UserGitConfig getOrInitConfig(Long userId) {

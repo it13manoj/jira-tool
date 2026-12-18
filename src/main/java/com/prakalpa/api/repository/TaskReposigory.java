@@ -20,4 +20,8 @@ public interface TaskReposigory extends JpaRepository<Tasks, Long> {
     List<Tasks> findByProjects_Leads(Users leads);
 
     List<Tasks> findByProjects_Id(Long projectId);
+
+    Optional<Tasks> findByJiraIssueId(String jiraIssueId);
+
+    Optional<Tasks> findByJiraIssueKey(String jiraIssueKey);
 }

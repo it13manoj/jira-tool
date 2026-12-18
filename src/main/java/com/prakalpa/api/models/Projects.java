@@ -62,8 +62,20 @@ public class Projects {
     @JoinColumn(name = "created_by", nullable = false)
     private Users createdBy;
 
-    @Column(name = "description")
+    @Column(name = "description", columnDefinition = "TEXT")
     private String description;
+
+    @Column(name = "jira_project_id", length = 100)
+    private String jiraProjectId;
+
+    @Column(name = "jira_site_url", length = 500)
+    private String jiraSiteUrl;
+
+    @Column(name = "synced_from_jira")
+    private boolean syncedFromJira;
+
+    @Column(name = "last_synced_at")
+    private LocalDateTime lastSyncedAt;
 
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)
