@@ -97,6 +97,49 @@ public class JiraSyncService {
         return result;
     }
 
+    public Map<String, Object> saveJiraConfigForCurrentUser(Map<String, Object> body) {
+        Long userId = authUserService.getLoggedInUserId();
+        if (userId == null) {
+            throw new CustomException("Unauthorized", HttpStatus.UNAUTHORIZED);
+        }
+        if (body == null) {
+            throw new CustomException("Jira connection details are required");
+        }
+        Map<String, Object> existing = gitTokenStorageService.getJiraConfig(userId);
+        String siteUrl = normalizeSiteUrl(firstNonBlank(
+                asString(body.get("jiraSiteUrl")),
+                asString(body.get("siteUrl")),
+                asString(existing.get("jiraSiteUrl"))
+        ));
+        if (isBlank(siteUrl)) {
+            throw new CustomException("Jira Site URL is required");
+        }
+        String email = firstNonBlank(
+                asString(body.get("jiraEmail")),
+                asString(body.get("email")),
+                asString(existing.get("jiraEmail"))
+        );
+        if (isBlank(email)) {
+            throw new CustomException("Atlassian Email is required");
+        }
+        String rawToken = firstNonBlank(
+                asString(body.get("jiraApiToken")),
+                asString(body.get("apiToken"))
+        );
+        boolean alreadyHasToken = Boolean.TRUE.equals(existing.get("hasJiraApiToken"));
+        if (isBlank(rawToken) && !alreadyHasToken) {
+            throw new CustomException("Jira API Token is required");
+        }
+
+        gitTokenStorageService.saveJiraConfig(userId, siteUrl, email, rawToken);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("message", "Jira connection details updated successfully");
+        result.put("jiraSiteUrl", siteUrl);
+        result.put("jiraEmail", email);
+        result.put("hasApiToken", true);
+        return result;
+    }
+
     @Transactional
     public Map<String, Object> syncExistingProject(Long localProjectId, Map<String, Object> overrides) {
         Projects existing = projectRepository.findById(localProjectId)
@@ -114,6 +157,10 @@ public class JiraSyncService {
         }
         if (isBlank(asString(payload.get("jiraSiteUrl"))) && !isBlank(existing.getJiraSiteUrl())) {
             payload.put("jiraSiteUrl", existing.getJiraSiteUrl());
+        }
+        if (payload.get("leadUserId") == null && payload.get("leadId") == null
+                && existing.getLeads() != null && existing.getLeads().getId() != null) {
+            payload.put("leadUserId", existing.getLeads().getId());
         }
         return syncProject(payload);
     }
@@ -564,31 +611,30 @@ public class JiraSyncService {
 
     private JiraCredentials resolveCredentialsForProject(Projects project) {
         List<Long> candidateUserIds = new ArrayList<>();
+        if (project != null && project.getCreatedBy() != null && project.getCreatedBy().getId() != null) {
+            candidateUserIds.add(project.getCreatedBy().getId());
+        }
         try {
             Long currentId = authUserService.getLoggedInUserId();
-            if (currentId != null) {
+            if (currentId != null && !candidateUserIds.contains(currentId)) {
                 candidateUserIds.add(currentId);
             }
         } catch (Exception ignored) {
             // May be called without security context
         }
-        if (project != null && project.getCreatedBy() != null && project.getCreatedBy().getId() != null) {
-            if (!candidateUserIds.contains(project.getCreatedBy().getId())) {
-                candidateUserIds.add(project.getCreatedBy().getId());
-            }
-        }
-        if (project != null && project.getLeads() != null && project.getLeads().getId() != null) {
-            if (!candidateUserIds.contains(project.getLeads().getId())) {
-                candidateUserIds.add(project.getLeads().getId());
-            }
+        if (project != null && project.getLeads() != null && project.getLeads().getId() != null
+                && !candidateUserIds.contains(project.getLeads().getId())) {
+            candidateUserIds.add(project.getLeads().getId());
         }
 
+        String projectSiteUrl = project != null ? normalizeSiteUrl(project.getJiraSiteUrl()) : null;
         for (Long uid : candidateUserIds) {
             Map<String, Object> cfg = gitTokenStorageService.getJiraConfig(uid);
-            String url = normalizeSiteUrl(firstNonBlank(asString(cfg.get("jiraSiteUrl")), project != null ? project.getJiraSiteUrl() : null));
+            String cfgUrl = normalizeSiteUrl(asString(cfg.get("jiraSiteUrl")));
+            String url = firstNonBlank(cfgUrl, projectSiteUrl);
             String email = asString(cfg.get("jiraEmail"));
             String token = asString(cfg.get("jiraApiToken"));
-            if (!isBlank(url) && !isBlank(token)) {
+            if (!isBlank(url) && !isBlank(token) && (isBlank(projectSiteUrl) || isBlank(cfgUrl) || projectSiteUrl.equalsIgnoreCase(cfgUrl))) {
                 return new JiraCredentials(url, buildAuthorizationHeader(email, token));
             }
         }
@@ -598,15 +644,16 @@ public class JiraSyncService {
                 continue;
             }
             Map<String, Object> cfg = gitTokenStorageService.getJiraConfig(entity.getUserId());
-            String url = normalizeSiteUrl(firstNonBlank(asString(cfg.get("jiraSiteUrl")), project != null ? project.getJiraSiteUrl() : null));
+            String cfgUrl = normalizeSiteUrl(asString(cfg.get("jiraSiteUrl")));
+            String url = firstNonBlank(cfgUrl, projectSiteUrl);
             String email = asString(cfg.get("jiraEmail"));
             String token = asString(cfg.get("jiraApiToken"));
-            if (!isBlank(url) && !isBlank(token)) {
+            if (!isBlank(url) && !isBlank(token) && (isBlank(projectSiteUrl) || isBlank(cfgUrl) || projectSiteUrl.equalsIgnoreCase(cfgUrl))) {
                 return new JiraCredentials(url, buildAuthorizationHeader(email, token));
             }
         }
 
-        String envUrl = normalizeSiteUrl(firstNonBlank(defaultJiraBaseUrl, project != null ? project.getJiraSiteUrl() : null));
+        String envUrl = normalizeSiteUrl(firstNonBlank(defaultJiraBaseUrl, projectSiteUrl));
         if (!isBlank(envUrl) && !isBlank(defaultJiraApiToken)) {
             return new JiraCredentials(envUrl, buildAuthorizationHeader(defaultJiraEmail, defaultJiraApiToken));
         }

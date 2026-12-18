@@ -74,6 +74,16 @@ public class ProjectController {
     }
 
     @PreAuthorize(RoleConstants.HAS_MANAGER_ACCESS)
+    @RequestMapping(path = "/jira-config", method = {RequestMethod.POST, RequestMethod.PUT})
+    public ResponseEntity<?> saveJiraConfig(@RequestBody Map<String, Object> body) {
+        try {
+            return ResponseEntity.ok(jiraSyncService.saveJiraConfigForCurrentUser(body));
+        } catch (CustomException ex) {
+            return ResponseEntity.status(ex.getStatus()).body(Map.of("message", ex.getMessage()));
+        }
+    }
+
+    @PreAuthorize(RoleConstants.HAS_MANAGER_ACCESS)
     @PostMapping(path = "/sync-jira")
     public ResponseEntity<?> syncFromJira(@RequestBody Map<String, Object> body) {
         try {

@@ -382,4 +382,54 @@ class JiraSyncServiceTest {
         assertEquals("40099", localComment.getJiraCommentId());
         server.verify();
     }
+
+    @Test
+    void saveJiraConfigAllowsUpdatingUrlAndEmailWhileKeepingExistingToken() {
+        when(authUserService.getLoggedInUserId()).thenReturn(7L);
+        when(gitTokenStorageService.getJiraConfig(7L)).thenReturn(Map.of(
+                "jiraSiteUrl", "https://old.atlassian.net",
+                "jiraEmail", "old@company.com",
+                "hasJiraApiToken", true
+        ));
+
+        Map<String, Object> result = jiraSyncService.saveJiraConfigForCurrentUser(Map.of(
+                "jiraSiteUrl", "new.atlassian.net/",
+                "jiraEmail", "manager@company.com"
+        ));
+
+        verify(gitTokenStorageService).saveJiraConfig(7L, "https://new.atlassian.net", "manager@company.com", null);
+        assertEquals("https://new.atlassian.net", result.get("jiraSiteUrl"));
+        assertEquals("manager@company.com", result.get("jiraEmail"));
+        assertEquals(true, result.get("hasApiToken"));
+    }
+
+    @Test
+    void nonJiraProjectSkipsJiraPushCalls() {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        jiraSyncService.setRestClient(builder.build());
+
+        Projects manualProject = new Projects();
+        manualProject.setId(90L);
+        manualProject.setProjectKey("LOC");
+        manualProject.setSyncedFromJira(false);
+
+        Tasks manualTask = new Tasks();
+        manualTask.setId(300L);
+        manualTask.setProjects(manualProject);
+        manualTask.setSummary("Local task");
+
+        Comments manualComment = new Comments();
+        manualComment.setId(400L);
+        manualComment.setTasks(manualTask);
+        manualComment.setStatements("Local comment");
+
+        jiraSyncService.pushNewTaskToJira(manualTask);
+        jiraSyncService.pushCommentToJira(manualTask, manualComment);
+        jiraSyncService.pushTaskTransitionToJira(manualTask, "Done");
+
+        server.verify();
+        assertNull(manualTask.getJiraIssueKey());
+        assertNull(manualComment.getJiraCommentId());
+    }
 }
