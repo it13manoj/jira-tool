@@ -397,23 +397,58 @@ public class JiraSyncService {
                 .replace("+", "%20");
         String fields = "summary,description,status,priority,assignee,reporter,duedate,components,customfield_10016";
 
-        List<String> candidateUrls = List.of(
-                siteUrl + "/rest/api/3/search/jql?jql=" + jql + "&maxResults=50&fields=" + fields,
-                siteUrl + "/rest/api/3/search?jql=" + jql + "&maxResults=50&fields=" + fields,
-                siteUrl + "/rest/api/2/search?jql=" + jql + "&maxResults=50&fields=" + fields
+        List<String> candidateBases = List.of(
+                siteUrl + "/rest/api/3/search/jql",
+                siteUrl + "/rest/api/3/search",
+                siteUrl + "/rest/api/2/search"
         );
 
-        for (String url : candidateUrls) {
+        for (String base : candidateBases) {
             try {
-                Map<String, Object> body = getForMap(url, authHeader);
-                Object rawIssues = body != null ? body.get("issues") : null;
-                if (rawIssues instanceof List<?> list) {
-                    return list.stream()
-                            .map(JiraSyncService::asMap)
-                            .filter(m -> !m.isEmpty())
-                            .toList();
+                List<Map<String, Object>> collected = new ArrayList<>();
+                String nextPageToken = null;
+                int startAt = 0;
+
+                for (int page = 0; page < 4; page++) {
+                    StringBuilder url = new StringBuilder(base)
+                            .append("?jql=").append(jql)
+                            .append("&maxResults=50&fields=").append(fields);
+                    if (base.endsWith("/search/jql")) {
+                        if (!isBlank(nextPageToken)) {
+                            url.append("&nextPageToken=").append(URLEncoder.encode(nextPageToken, StandardCharsets.UTF_8));
+                        }
+                    } else if (startAt > 0) {
+                        url.append("&startAt=").append(startAt);
+                    }
+
+                    Map<String, Object> body = getForMap(url.toString(), authHeader);
+                    Object rawIssues = body != null ? body.get("issues") : null;
+                    if (rawIssues instanceof List<?> list && !list.isEmpty()) {
+                        for (Object item : list) {
+                            Map<String, Object> mapped = asMap(item);
+                            if (!mapped.isEmpty()) {
+                                collected.add(mapped);
+                            }
+                        }
+                    } else {
+                        break;
+                    }
+
+                    if (base.endsWith("/search/jql")) {
+                        nextPageToken = asString(body.get("nextPageToken"));
+                        if (Boolean.TRUE.equals(body.get("isLast")) || isBlank(nextPageToken)) {
+                            break;
+                        }
+                    } else {
+                        startAt += 50;
+                        Object totalObj = body.get("total");
+                        int total = totalObj instanceof Number n ? n.intValue() : collected.size();
+                        if (collected.size() >= total) {
+                            break;
+                        }
+                    }
                 }
-                return List.of();
+                return collected;
             } catch (HttpStatusCodeException ex) {
                 if (ex.getStatusCode() == HttpStatus.NOT_FOUND || ex.getStatusCode() == HttpStatus.GONE) {
                     continue;
@@ -555,6 +590,13 @@ public class JiraSyncService {
         return stagesRepository.findAll().stream()
                 .filter(s -> s.getStagesName() != null && s.getStagesName().equalsIgnoreCase(name))
                 .findFirst()
+                .map(existing -> {
+                    if (workflowStage && !existing.isTypes()) {
+                        existing.setTypes(true);
+                        return stagesRepository.save(existing);
+                    }
+                    return existing;
+                })
                 .orElseGet(() -> {
                     Stages stage = new Stages();
                     stage.setStagesName(name);

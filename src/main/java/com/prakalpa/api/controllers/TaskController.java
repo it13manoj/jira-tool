@@ -180,8 +180,10 @@ public class TaskController {
     }
 
     @GetMapping(path = "/find")
-    public ResponseEntity<?> find(Authentication authentication) {
-        List<Tasks> tasks = taskServices.findVisibleTasks(authentication);
+    public ResponseEntity<?> find(
+            @RequestParam(value = "projectId", required = false) Long projectId,
+            Authentication authentication) {
+        List<Tasks> tasks = filterByProjectId(taskServices.findVisibleTasks(authentication), projectId);
         return ResponseEntity.ok(tasks);
     }
 
@@ -199,9 +201,20 @@ public class TaskController {
     }
 
     @GetMapping(path = "/assign-to")
-    public ResponseEntity<?> assignTo(Authentication authentication) {
-        List<Tasks> tasks = taskServices.findVisibleTasks(authentication);
+    public ResponseEntity<?> assignTo(
+            @RequestParam(value = "projectId", required = false) Long projectId,
+            Authentication authentication) {
+        List<Tasks> tasks = filterByProjectId(taskServices.findVisibleTasks(authentication), projectId);
         return ResponseEntity.ok(tasks);
+    }
+
+    private static List<Tasks> filterByProjectId(List<Tasks> tasks, Long projectId) {
+        if (projectId == null) {
+            return tasks;
+        }
+        return tasks.stream()
+                .filter(t -> t.getProjects() != null && projectId.equals(t.getProjects().getId()))
+                .toList();
     }
 
     @PreAuthorize(RoleConstants.HAS_MANAGEMENT_ACCESS)
