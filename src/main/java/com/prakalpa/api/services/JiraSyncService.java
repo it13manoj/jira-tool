@@ -393,7 +393,8 @@ public class JiraSyncService {
     }
 
     private List<Map<String, Object>> fetchProjectIssues(String siteUrl, String projectKey, String authHeader) {
-        String jql = URLEncoder.encode("project = \"" + projectKey + "\" ORDER BY updated DESC", StandardCharsets.UTF_8);
+        String jql = URLEncoder.encode("project = " + projectKey + " ORDER BY updated DESC", StandardCharsets.UTF_8)
+                .replace("+", "%20");
         String fields = "summary,description,status,priority,assignee,reporter,duedate,components,customfield_10016";
 
         List<String> candidateUrls = List.of(
@@ -425,7 +426,7 @@ public class JiraSyncService {
 
     private Map<String, Object> getForMap(String url, String authHeader) {
         return restClient.get()
-                .uri(url)
+                .uri(java.net.URI.create(url))
                 .header(HttpHeaders.AUTHORIZATION, authHeader)
                 .header(HttpHeaders.ACCEPT, "application/json")
                 .retrieve()
@@ -434,7 +435,7 @@ public class JiraSyncService {
 
     private List<Map<String, Object>> getForList(String url, String authHeader) {
         List<Map<String, Object>> body = restClient.get()
-                .uri(url)
+                .uri(java.net.URI.create(url))
                 .header(HttpHeaders.AUTHORIZATION, authHeader)
                 .header(HttpHeaders.ACCEPT, "application/json")
                 .retrieve()
@@ -464,7 +465,10 @@ public class JiraSyncService {
                     HttpStatus.NOT_FOUND
             );
         }
-        return new CustomException(fallbackMessage + " (HTTP " + code + ")");
+        String detail = (responseBody != null && !responseBody.isBlank())
+                ? " - " + responseBody.substring(0, Math.min(200, responseBody.length()))
+                : "";
+        return new CustomException(fallbackMessage + " (HTTP " + code + ")" + detail);
     }
 
     private Users resolveProjectLead(Long requestedLeadId, Map<String, Object> jiraLeadMap, Users fallbackManager) {
